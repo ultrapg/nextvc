@@ -99,6 +99,13 @@ cargo build --release
 
 If AI models are not downloaded yet, click the **Download** button at the top of the window (or pass `--download-models` to pre-download `swift_f0.onnx`, `tone_ref_encoder.onnx`, and `tone_converter.onnx` into `./models/`). Preset embeddings in [models/presets/](models/presets) are already included.
 
+### Build a Portable Release Archive (`.tar.gz`)
+
+```bash
+./scripts/release.sh              # Packages dist/nextvc-linux-<arch>.tar.gz
+./scripts/release.sh --publish    # Also creates/updates GitHub release v<version>
+```
+
 ### Example CLI Workflows
 
 ```bash
@@ -160,6 +167,8 @@ nextvc/
 ├── README.md                # Documentation
 ├── models/
 │   └── presets/             # 256-d OpenVoice V2 target speaker embeddings (.emb)
+├── scripts/
+│   └── release.sh           # Automated release build, .tar.gz packaging & `gh` publish script
 ├── src/
 │   ├── lib.rs               # Crate exports
 │   ├── main.rs              # CLI parser, CPAL <-> engine worker loop & GUI bootstrap
