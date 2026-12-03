@@ -329,7 +329,7 @@ impl VoiceChangerApp {
                 ui.label(RichText::new("Engine Mode").size(12.0).color(TEXT_MUTED));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ai_ready = self.controls.neural_ready();
-                    let models_ok = ModelStatus::detect(&self.models_dir).has_full_neural_vc();
+                    let models_ok = ModelStatus::detect(&self.models_dir).has_all_models();
                     if ai_ready {
                         draw_pill_badge(
                             ui,
@@ -339,17 +339,13 @@ impl VoiceChangerApp {
                             STATUS_GREEN,
                         );
                     } else if !models_ok {
-                        let dl_busy = self.download_active.load(Ordering::Relaxed);
-                        let lbl = if dl_busy { "Downloading..." } else { "Download AI (~126 MB)" };
-                        let btn = egui::Button::new(
-                            RichText::new(lbl).size(10.5).strong().color(STATUS_AMBER),
-                        )
-                        .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 24))
-                        .stroke(Stroke::new(1.0_f32, STATUS_AMBER))
-                        .rounding(Rounding::same(10.0));
-                        if ui.add_enabled(!dl_busy, btn).clicked() {
-                            self.start_model_download();
-                        }
+                        draw_pill_badge(
+                            ui,
+                            "Not Downloaded",
+                            Color32::from_rgba_unmultiplied(245, 158, 11, 24),
+                            STATUS_AMBER,
+                            STATUS_AMBER,
+                        );
                     } else {
                         draw_pill_badge(
                             ui,
@@ -372,12 +368,6 @@ impl VoiceChangerApp {
             {
                 self.voice_params.engine_mode = new_mode;
                 self.send_voice_params();
-            }
-
-            if let Ok(g) = self.download_msg.lock() {
-                if let Some(ref txt) = *g {
-                    ui.label(RichText::new(txt).size(10.5).color(TEXT_MUTED));
-                }
             }
 
             ui.add_space(4.0);
@@ -1435,6 +1425,50 @@ impl eframe::App for VoiceChangerApp {
                 ];
                 if let Some(next_tab) = draw_segmented_selector(ui, self.active_tab, &tabs) {
                     self.active_tab = next_tab;
+                }
+
+                let models_ok = ModelStatus::detect(&self.models_dir).has_all_models();
+                let dl_busy = self.download_active.load(Ordering::Relaxed);
+                if !models_ok || dl_busy {
+                    ui.add_space(8.0);
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 18))
+                        .stroke(Stroke::new(1.0_f32, STATUS_AMBER))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    let title = if dl_busy {
+                                        "Downloading AI models..."
+                                    } else {
+                                        "AI models not downloaded yet"
+                                    };
+                                    ui.label(RichText::new(title).size(12.0).strong().color(TEXT_PRIMARY));
+                                    let sub = self
+                                        .download_msg
+                                        .lock()
+                                        .ok()
+                                        .and_then(|g| g.clone())
+                                        .unwrap_or_else(|| {
+                                            "Required for Neural AI & Hybrid AI (~126 MB)".to_string()
+                                        });
+                                    ui.label(RichText::new(sub).size(10.5).color(TEXT_MUTED));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let btn_label = if dl_busy { "Downloading..." } else { "Download" };
+                                    let btn = egui::Button::new(
+                                        RichText::new(btn_label).size(12.0).strong().color(Color32::WHITE),
+                                    )
+                                    .fill(ACCENT_BLUE)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::new(88.0, 28.0));
+                                    if ui.add_enabled(!dl_busy, btn).clicked() {
+                                        self.start_model_download();
+                                    }
+                                });
+                            });
+                        });
                 }
 
                 ui.add_space(8.0);

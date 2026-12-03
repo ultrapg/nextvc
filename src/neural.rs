@@ -114,6 +114,10 @@ impl ModelStatus {
     pub fn has_full_neural_vc(&self) -> bool {
         self.ref_encoder_present && self.converter_present
     }
+
+    pub fn has_all_models(&self) -> bool {
+        self.swift_f0_present && self.ref_encoder_present && self.converter_present
+    }
 }
 
 pub fn resolve_models_dir(explicit: Option<&Path>) -> PathBuf {
@@ -134,6 +138,10 @@ pub fn resolve_models_dir(explicit: Option<&Path>) -> PathBuf {
                 if has_models(&candidate) {
                     return candidate;
                 }
+            }
+            let exe_models = dir0.join("models");
+            if exe_models.join("presets").is_dir() {
+                return exe_models;
             }
         }
     }
@@ -177,55 +185,14 @@ pub fn download_models(models_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-static ORT_INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+static ORT_INIT: OnceLock<()> = OnceLock::new();
 
-/// Dynamically initialize ONNX Runtime from system `libonnxruntime.so`.
+/// Initialize the statically linked ONNX Runtime environment.
 pub fn init_ort() -> Result<()> {
-    let res = ORT_INIT.get_or_init(|| {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
-            if !env_path.is_empty() {
-                candidates.push(PathBuf::from(env_path));
-            }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                candidates.push(parent.join("libonnxruntime.so"));
-                candidates.push(parent.join("libonnxruntime.so.1.23"));
-            }
-        }
-        for p in [
-            "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23",
-            "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.23.2",
-            "/usr/lib/x86_64-linux-gnu/libonnxruntime.so",
-            "/usr/lib/libonnxruntime.so",
-            "/usr/local/lib/libonnxruntime.so",
-            "./libonnxruntime.so",
-        ] {
-            candidates.push(PathBuf::from(p));
-        }
-
-        let found = candidates.into_iter().find(|p| p.exists());
-        let dylib_path = match found {
-            Some(p) => p,
-            None => {
-                return Err(
-                    "Could not find libonnxruntime.so (checked ORT_DYLIB_PATH and /usr/lib)"
-                        .to_string(),
-                )
-            }
-        };
-
-        let builder = ort::init_from(&dylib_path)
-            .map_err(|e| format!("ort::init_from({:?}) failed: {e}", dylib_path))?;
-        let _ = builder.commit();
-        Ok(())
+    ORT_INIT.get_or_init(|| {
+        let _ = ort::init().commit();
     });
-
-    match res {
-        Ok(()) => Ok(()),
-        Err(msg) => bail!("{msg}"),
-    }
+    Ok(())
 }
 
 /// Physical-core count heuristic so ONNX Runtime avoids Hyper-Threading contention.

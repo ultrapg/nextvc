@@ -15,7 +15,7 @@ clap = { version = "4.5", features = ["derive"] }
 ctrlc = { version = "3.4", features = ["termination"] }
 libc = "0.2"
 nnnoiseless = { version = "0.5", default-features = false }
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-23"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "download-binaries", "tls-native", "api-24"] }
 realfft = "3.4"
 hound = "3.5"
 

@@ -4,7 +4,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Language-Rust_2021-orange.svg)](https://www.rust-lang.org/)
-[![Inference: ONNX Runtime](https://img.shields.io/badge/Inference-ONNX_Runtime_1.23-brightgreen.svg)](https://onnxruntime.ai/)
+[![Inference: ONNX Runtime](https://img.shields.io/badge/Inference-ONNX_Runtime_1.24-brightgreen.svg)](https://onnxruntime.ai/)
 [![GUI: egui](https://img.shields.io/badge/GUI-egui_/_eframe-blueviolet.svg)](https://github.com/emilk/egui)
 [![Audio: CPAL + PipeWire](https://img.shields.io/badge/Audio-48_kHz_CPAL_%2B_PipeWire-red.svg)](https://github.com/RustAudio/cpal)
 [![Platform: Linux](https://img.shields.io/badge/Platform-Linux_x86__64-informational.svg)](https://kernel.org/)
@@ -21,6 +21,7 @@
 [Studio UI](#studio-ui-4-tabs) •
 [CLI Reference](#cli-reference) •
 [Project Structure](#project-structure) •
+[Troubleshooting](#troubleshooting) •
 [License & Acknowledgments](#license--acknowledgments)
 
 </div>
@@ -76,10 +77,9 @@ Output CPAL Stream ──► NextVCSink ─► NextVCMic (Discord / OBS / Browse
 
 ## Prerequisites & System Setup
 
-- **Rust Toolchain**: `rustc` and `cargo` (Rust 2021 edition).
-- **Linux Audio Development Libraries**: ALSA (`libasound2-dev`), PipeWire (`pipewire-pulse` / `pw-link`), or PulseAudio (`pactl`) utilities on `PATH`.
-- **ONNX Runtime Dynamic Library (for `Neural AI` & `Hybrid AI`)**:
-  NextVC loads `libonnxruntime.so` (`1.23+`, `api-23`) dynamically via `ORT_DYLIB_PATH`, next to the binary, or from standard `/usr/lib` paths. If ONNX Runtime or the `.onnx` models are not present yet, NextVC gracefully falls back to **Pure DSP** mode.
+- **Rust Toolchain** *(building from source only)*: `rustc` and `cargo` (Rust 2021 edition).
+- **Linux Audio Runtime**: PipeWire (`pipewire-pulse` / `pactl`) or PulseAudio (`pactl`), plus `libasound` (`libasound2-dev` when building from source).
+- **ONNX Runtime**: Built-in and statically linked into the `nextvc` binary—no separate `libonnxruntime` package installation is required. If the `.onnx` model weights are not downloaded yet, NextVC runs in **Pure DSP** mode and shows an in-app **Download** button.
 
 ---
 
@@ -91,13 +91,13 @@ cd nextvc
 cargo build --release
 ```
 
-### Run with Auto-Downloaded Neural Models (GUI)
+### Run (GUI or `--download-models`)
 
 ```bash
-./target/release/nextvc --download-models
+./target/release/nextvc
 ```
 
-*(Downloads `swift_f0.onnx`, `tone_ref_encoder.onnx`, and `tone_converter.onnx` into `./models/`. Preset embeddings in [models/presets/](models/presets) are already included.)*
+If AI models are not downloaded yet, click the **Download** button at the top of the window (or pass `--download-models` to pre-download `swift_f0.onnx`, `tone_ref_encoder.onnx`, and `tone_converter.onnx` into `./models/`). Preset embeddings in [models/presets/](models/presets) are already included.
 
 ### Example CLI Workflows
 
@@ -173,6 +173,21 @@ nextvc/
 └── tests/
     └── test_engine.rs       # DSP, inference, resampler, gender-intensity & neural VC tests
 ```
+
+---
+
+## Troubleshooting
+
+- **Virtual mic (`NextVCMic`) does not appear in Discord / OBS**:
+  Ensure PipeWire (`pipewire-pulse`) or PulseAudio is running and `pactl` is installed (`pulseaudio-utils` on Debian/Ubuntu, `libpulse` on Arch/Fedora). Restart NextVC or click **Reset** in the `Audio` tab.
+- **Lingering `NextVCMic` or `NextVCSink` device after a crash**:
+  Run `./nextvc --clean-virtual-mic` (or click **Clean Mic** in the `Audio` tab).
+- **Error loading `libasound.so.2`**:
+  Install your distro's ALSA shared library (`libasound2t64` / `libasound2` on Debian/Ubuntu, `alsa-lib` on Arch/Fedora).
+- **AI model download fails (`AI models not downloaded yet`)**:
+  Verify `curl` is installed and internet access to Hugging Face is available, or run `./nextvc --download-models` in a terminal to inspect output. You can also pass `--models-dir <PATH>` to reuse existing `.onnx` weights.
+- **`GLIBC_2.xx not found` when running a prebuilt release binary**:
+  Prebuilt release archives target recent Linux distributions. On older distros, build locally from source with `cargo build --release`.
 
 ---
 
