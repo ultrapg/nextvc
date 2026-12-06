@@ -25,7 +25,7 @@ impl Default for ConversionParams {
             auto_pitch: true,
             pitch_semitones: 0.0,
             formant_shift: 0.0,
-            conversion_strength: 1.0,
+            conversion_strength: 0.0,
             speaker_id: 0,
             silence_gate_active: false,
         }

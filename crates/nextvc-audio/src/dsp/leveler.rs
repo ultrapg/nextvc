@@ -71,21 +71,29 @@ impl VocalAutoLeveler {
         self.current_gain
     }
 
-    /// Processes a mono audio block in place into `output` (or directly in place via `process_in_place`).
+    /// Processes a mono audio block in place without allocating.
     ///
     /// When `gate_open == false`, the leveler freezes completely — neither updating its
     /// speech RMS estimate nor increasing gain!
+    /// Also enforces peak-aware headroom (`<= -2.5 dBFS`) so sharp plosives (`/p/`, `/t/`,
+    /// `/k/`) NEVER hard-clip before Beatrice's `PhoneExtractor` and `PitchEstimator`.
     pub fn process_in_place(&mut self, buf: &mut [f32], gate_open: bool) {
         if buf.is_empty() {
             return;
         }
 
+        const PEAK_CEILING: f32 = 0.75; // -2.5 dBFS pre-Beatrice headroom (0 hard clipping!)
         let dt = buf.len() as f32 / self.sample_rate;
 
+        let mut block_peak = 0.0_f32;
         if gate_open {
             let mut sum_sq = 0.0_f32;
             for &s in buf.iter() {
                 if s.is_finite() {
+                    let a = s.abs();
+                    if a > block_peak {
+                        block_peak = a;
+                    }
                     sum_sq += s * s;
                 }
             }
@@ -95,15 +103,28 @@ impl VocalAutoLeveler {
             if block_rms >= self.min_active_rms {
                 let rms_alpha = 1.0 - (-dt / self.rms_alpha_sec).exp();
                 self.speech_rms += rms_alpha * (block_rms - self.speech_rms);
-                let desired = (self.target_rms / self.speech_rms.max(1e-5))
+                let mut desired = (self.target_rms / self.speech_rms.max(1e-5))
                     .clamp(self.min_gain, self.max_gain);
+                // Cap target gain so this block's peaks never exceed PEAK_CEILING
+                if block_peak > 1e-5 {
+                    desired = desired.min((PEAK_CEILING / block_peak).max(self.min_gain));
+                }
                 self.target_gain = desired;
+            }
+        } else {
+            for &s in buf.iter() {
+                if s.is_finite() {
+                    let a = s.abs();
+                    if a > block_peak {
+                        block_peak = a;
+                    }
+                }
             }
         }
 
         // Smoothly glide current_gain toward target_gain ONLY while gate_open is true;
         // when gate is closed, keep current_gain strictly frozen so silence/noise never swells!
-        let next_gain = if gate_open {
+        let mut next_gain = if gate_open {
             let tau = if self.target_gain < self.current_gain {
                 self.attack_tau_sec
             } else {
@@ -115,13 +136,31 @@ impl VocalAutoLeveler {
             self.current_gain
         };
 
-        // Per-sample linear interpolation across the block guarantees zero clicks
-        let start_gain = self.current_gain;
+        // Instantaneous peak guard prevents plosive hard-clipping before PhoneExtractor
+        if block_peak * next_gain > PEAK_CEILING && block_peak > 1e-5 {
+            next_gain = (PEAK_CEILING / block_peak).min(next_gain);
+        }
+
+        // Per-sample linear interpolation across the block guarantees zero clicks,
+        // plus transparent soft knee above 0.85 so no hard clip can ever occur.
+        let start_gain = self.current_gain.min(if block_peak > 1e-5 {
+            (0.85 / block_peak).max(self.min_gain)
+        } else {
+            self.current_gain
+        });
         let step = (next_gain - start_gain) / (buf.len() as f32);
         let mut g = start_gain;
         for s in buf.iter_mut() {
             g += step;
-            *s = (*s * g).clamp(-1.0, 1.0);
+            let y = *s * g;
+            // Smooth soft saturation above 0.85 instead of harsh +/-1.0 hard clip
+            *s = if y.abs() <= 0.85 {
+                y
+            } else {
+                let sign = y.signum();
+                let over = (y.abs() - 0.85) / 0.15;
+                sign * (0.85 + 0.14 * (over / (1.0 + over)))
+            };
         }
         self.current_gain = next_gain;
     }

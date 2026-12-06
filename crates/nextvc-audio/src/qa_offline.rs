@@ -1,5 +1,6 @@
 use nextvc_core::{AudioConfig, ConversionParams, Result, StreamingVoiceConverter};
 
+use crate::dsp::VocalPolishProfile;
 use crate::pipeline::{AudioPipeline, BlockMetrics};
 
 /// Result returned by `process_buffer_for_qa` for deterministic offline latency & quality QA.
@@ -59,6 +60,14 @@ impl OfflineAudioPipeline {
 
     pub fn update_conversion_params(&mut self, params: ConversionParams) {
         self.pipeline.update_conversion_params(params);
+    }
+
+    pub fn set_polish_profile(&mut self, profile: VocalPolishProfile) {
+        self.pipeline.set_polish_profile(profile);
+    }
+
+    pub fn set_auto_leveler_enabled(&mut self, enabled: bool) {
+        self.pipeline.set_auto_leveler_enabled(enabled);
     }
 
     /// Processes a chunk of mono samples at `input_sample_rate` and appends to `output`.

@@ -96,7 +96,7 @@ impl Default for VoiceSettings {
             auto_pitch: true,
             pitch_semitones: 0.0,
             formant_shift: 0.0,
-            conversion_strength: 1.0,
+            conversion_strength: 0.0,
             input_gain_db: 0.0,
             output_gain_db: 0.0,
             speaker_id: 0,

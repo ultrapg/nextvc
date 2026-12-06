@@ -140,6 +140,9 @@ pub fn sample_pitch(logits: &[f32; PITCH_BINS], pitch_shift_semitones: f32) -> S
 pub struct AutoPitchTracker {
     src_pitch_bins_ema: f32,
     voiced_frames: u32,
+    pending_seed_q: Option<f32>,
+    outlier_streak: u8,
+    outlier_ema: f32,
     prev_voiced_q: Option<usize>,
     prev_voiced_cont_bins: Option<f32>,
     pending_jump_frames: u8,
@@ -151,6 +154,9 @@ impl AutoPitchTracker {
         Self {
             src_pitch_bins_ema: 0.0,
             voiced_frames: 0,
+            pending_seed_q: None,
+            outlier_streak: 0,
+            outlier_ema: 0.0,
             prev_voiced_q: None,
             prev_voiced_cont_bins: None,
             pending_jump_frames: 0,
@@ -161,6 +167,9 @@ impl AutoPitchTracker {
     pub fn reset(&mut self) {
         self.src_pitch_bins_ema = 0.0;
         self.voiced_frames = 0;
+        self.pending_seed_q = None;
+        self.outlier_streak = 0;
+        self.outlier_ema = 0.0;
         self.prev_voiced_q = None;
         self.prev_voiced_cont_bins = None;
         self.pending_jump_frames = 0;
@@ -170,6 +179,8 @@ impl AutoPitchTracker {
     /// Resets only the short-term octave-jump & micro-jitter history (e.g., on silence sleep entry)
     /// while keeping the learned speaker pitch baseline across brief conversational pauses.
     pub fn reset_short_term_history(&mut self) {
+        self.pending_seed_q = None;
+        self.outlier_streak = 0;
         self.prev_voiced_q = None;
         self.prev_voiced_cont_bins = None;
         self.pending_jump_frames = 0;
@@ -255,6 +266,12 @@ impl AutoPitchTracker {
 
     /// Updates the voiced pitch estimate and returns the total effective semitone shift
     /// (automatic target-voice adaptation + manual fine-tuning offset).
+    ///
+    /// Click/breath/plosive resilience:
+    /// - Requires 2 consecutive coherent voiced frames (`<= 16` bins = `2 st`) before committing
+    ///   the baseline (while applying a provisional frame-0 shift so word 1 starts clean).
+    /// - If 8 consecutive coherent voiced frames disagree with the current baseline by `> 72` bins
+    ///   (`9 st`), automatically re-locks to the new speaker register.
     pub fn compute_effective_shift_semitones(
         &mut self,
         raw_q_pitch: usize,
@@ -264,35 +281,74 @@ impl AutoPitchTracker {
         manual_pitch_semitones: f32,
         auto_pitch_enabled: bool,
     ) -> f32 {
-        // Accept `unvoiced_proba < 0.50` on the very first voiced frame so the opening syllable
-        // locks immediately without starting unshifted; use stricter `< 0.25` once seeded.
-        let unvoiced_limit = if self.voiced_frames == 0 { 0.50 } else { 0.25 };
-        if unvoiced_proba < unvoiced_limit && energy > -1.45 && (32..=360).contains(&raw_q_pitch) {
-            let raw_f = raw_q_pitch as f32;
-            if self.voiced_frames == 0 {
-                self.src_pitch_bins_ema = raw_f;
-                self.voiced_frames = 1;
-            } else if self.voiced_frames < 15 {
-                // Reject extreme octave outliers (> 10 st) during initial lock if already seeded
-                if (raw_f - self.src_pitch_bins_ema).abs() <= 80.0 {
+        let raw_f = raw_q_pitch as f32;
+        if self.voiced_frames == 0 {
+            if unvoiced_proba < 0.40 && energy > -1.40 && (32..=320).contains(&raw_q_pitch) {
+                if let Some(seed) = self.pending_seed_q {
+                    if (raw_f - seed).abs() <= 16.0 {
+                        self.src_pitch_bins_ema = 0.5 * (seed + raw_f);
+                        self.voiced_frames = 2;
+                        self.pending_seed_q = None;
+                    } else {
+                        self.pending_seed_q = Some(raw_f);
+                    }
+                } else {
+                    self.pending_seed_q = Some(raw_f);
+                }
+            } else {
+                self.pending_seed_q = None;
+            }
+        } else if unvoiced_proba < 0.25 && energy > -1.45 && (32..=360).contains(&raw_q_pitch) {
+            let dev = (raw_f - self.src_pitch_bins_ema).abs();
+            if dev <= 72.0 {
+                self.outlier_streak = 0;
+                if self.voiced_frames < 15 {
                     self.voiced_frames += 1;
                     let alpha = 1.0 / (self.voiced_frames as f32);
                     self.src_pitch_bins_ema += alpha * (raw_f - self.src_pitch_bins_ema);
+                } else {
+                    let delta = (0.015 * (raw_f - self.src_pitch_bins_ema)).clamp(-0.20, 0.20);
+                    self.src_pitch_bins_ema += delta;
                 }
             } else {
-                let delta = (0.015 * (raw_f - self.src_pitch_bins_ema)).clamp(-0.20, 0.20);
-                self.src_pitch_bins_ema += delta;
+                if self.outlier_streak == 0 || (raw_f - self.outlier_ema).abs() <= 24.0 {
+                    let next = self.outlier_streak.saturating_add(1);
+                    if self.outlier_streak == 0 {
+                        self.outlier_ema = raw_f;
+                    } else {
+                        self.outlier_ema += (raw_f - self.outlier_ema) / (next as f32);
+                    }
+                    self.outlier_streak = next;
+                    if self.outlier_streak >= 8 {
+                        self.src_pitch_bins_ema = self.outlier_ema;
+                        self.voiced_frames = 8;
+                        self.outlier_streak = 0;
+                    }
+                } else {
+                    self.outlier_streak = 1;
+                    self.outlier_ema = raw_f;
+                }
             }
         }
 
-        if !auto_pitch_enabled || self.voiced_frames == 0 {
+        let active_baseline = if self.voiced_frames > 0 {
+            Some(self.src_pitch_bins_ema)
+        } else {
+            self.pending_seed_q
+        };
+
+        let Some(baseline) = active_baseline else {
+            self.last_auto_shift_semitones = 0.0;
+            return manual_pitch_semitones;
+        };
+
+        if !auto_pitch_enabled {
             self.last_auto_shift_semitones = 0.0;
             return manual_pitch_semitones;
         }
 
         let target_bins = Self::midi_to_pitch_bins(target_avg_pitch_midi);
-        let auto_st = ((target_bins - self.src_pitch_bins_ema)
-            / (PITCH_BINS_PER_OCTAVE as f32 / 12.0))
+        let auto_st = ((target_bins - baseline) / (PITCH_BINS_PER_OCTAVE as f32 / 12.0))
             .clamp(-16.0, 16.0);
         self.last_auto_shift_semitones = auto_st;
         auto_st + manual_pitch_semitones

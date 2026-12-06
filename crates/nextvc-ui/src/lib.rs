@@ -335,4 +335,33 @@ mod tests {
             -60.0
         ));
     }
+
+    #[test]
+    fn voice_card_summary_displays_natural_when_vq_zero() {
+        use nextvc_core::VoiceSettings;
+        assert_eq!(
+            views::voices::format_voice_card_summary(None),
+            "Auto Pitch · Natural"
+        );
+        let natural = VoiceSettings {
+            auto_pitch: true,
+            pitch_semitones: 0.0,
+            conversion_strength: 0.0,
+            ..VoiceSettings::default()
+        };
+        assert_eq!(
+            views::voices::format_voice_card_summary(Some(&natural)),
+            "Auto Pitch · Natural"
+        );
+        let blended = VoiceSettings {
+            auto_pitch: true,
+            pitch_semitones: 2.0,
+            conversion_strength: 0.35,
+            ..VoiceSettings::default()
+        };
+        assert_eq!(
+            views::voices::format_voice_card_summary(Some(&blended)),
+            "Auto +2.0 st · VQ 35%"
+        );
+    }
 }

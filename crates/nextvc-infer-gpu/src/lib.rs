@@ -309,15 +309,92 @@ mod tests {
 
         let (max_abs, snr_db, cos_sim) = compute_parity_metrics(&cpu_all, &gpu_all);
         println!(
-            "Auto-Pitch (auto_pitch=true, pitch=0.0) Male->Claire CPU vs GPU parity (60 hops): max_abs_diff={max_abs:.6}, SNR={snr_db:.2} dB, cosine_sim={cos_sim:.6}, adapted_f0={gpu_f0_sum:.1} Hz"
+            "Auto-Pitch (auto_pitch=true, pitch=0.0, VQ=0%) Male->Claire CPU vs GPU parity (60 hops): max_abs_diff={max_abs:.6}, SNR={snr_db:.2} dB, cosine_sim={cos_sim:.6}, adapted_f0={gpu_f0_sum:.1} Hz"
         );
         assert!(cos_sim > 0.9999, "Auto-pitch CPU vs GPU cosine_sim too low: {cos_sim}");
-        assert!(snr_db > 80.0, "Auto-pitch CPU vs GPU SNR too low: {snr_db:.2} dB");
+        assert!(snr_db > 90.0, "Auto-pitch CPU vs GPU SNR too low: {snr_db:.2} dB");
         assert!(max_abs < 1e-4, "Auto-pitch CPU vs GPU max_abs too high: {max_abs}");
         assert!(
             gpu_f0_sum > 160.0,
             "Expected auto_pitch to adapt male ~75 Hz speaker up to female register (>160 Hz), got {gpu_f0_sum:.1} Hz"
         );
+    }
+
+    #[test]
+    fn german_vq0_auto_pitch_cpu_vs_gpu_parity() {
+        let voice_dir = Path::new("/home/marvin/Dokumente/nextvc/assets/voices/claire");
+        let speech_wav = Path::new("/home/marvin/Dokumente/nextvc/qa/fixtures/german_male_speech_16k.wav");
+        if !voice_dir.exists() || !speech_wav.exists() {
+            return;
+        }
+
+        let model = Arc::new(BeatriceModel::load_from_path(voice_dir).expect("load claire"));
+        let mut cpu = CpuConverter::new(Arc::clone(&model), CpuConfig::default()).expect("cpu");
+        let mut gpu = GpuBeatriceConverter::from_model(0, Arc::clone(&model)).expect("gpu");
+        cpu.set_silence_optimization(false);
+        gpu.set_silence_optimization(false);
+        cpu.reset_with_seed(0x1122_3344_5566_7788);
+        gpu.reset_with_seed(0x1122_3344_5566_7788);
+
+        let speech = load_wav_mono_f32(speech_wav);
+        let params = ConversionParams {
+            pitch_semitones: 0.0,
+            auto_pitch: true,
+            formant_shift: 0.0,
+            conversion_strength: 0.0, // Pure Cross-Attention (VQ = 0%)
+            speaker_id: 0,
+            silence_gate_active: false,
+        };
+
+        let n_hops = 80usize;
+        let start_sample = 4000usize;
+        let mut cpu_all = Vec::with_capacity(n_hops * OUT_HOP_SAMPLES);
+        let mut gpu_all = Vec::with_capacity(n_hops * OUT_HOP_SAMPLES);
+        let mut ir_win = [0.0f32; 512];
+        nextvc_infer_cpu::f16::f16_slice_to_f32(&model.waveform_generator.ir_window, &mut ir_win);
+        let mut synth = nextvc_infer_cpu::BeatriceSynthesizer::new();
+        synth.reset_with_seed(0x1122_3344_5566_7788);
+
+        let mut cpu_ir_all = Vec::with_capacity(n_hops * 512);
+        let mut gpu_ir_all = Vec::with_capacity(n_hops * 512);
+        let mut cpu_ap_all = Vec::with_capacity(n_hops * 240);
+        let mut gpu_ap_all = Vec::with_capacity(n_hops * 240);
+        let mut cpu_pf_all = Vec::with_capacity(n_hops * 512);
+        let mut gpu_pf_all = Vec::with_capacity(n_hops * 512);
+
+        for h in 0..n_hops {
+            let hop_in = &speech[start_sample + h * IN_HOP_SAMPLES..start_sample + (h + 1) * IN_HOP_SAMPLES];
+            let mut out_cpu = [0.0f32; OUT_HOP_SAMPLES];
+            let mut out_gpu = [0.0f32; OUT_HOP_SAMPLES];
+            cpu.process_hop(hop_in, &params, &mut out_cpu).unwrap();
+            let mut ir_g = [0.0f32; 512];
+            let mut ap_g = [0.0f32; 240];
+            let mut pf_g = [0.0f32; 512];
+            let f0_g = gpu.run_neural_hop(hop_in, &params, &mut ir_g, &mut ap_g, &mut pf_g).unwrap();
+            cpu_ir_all.extend_from_slice(cpu.last_ir_out());
+            gpu_ir_all.extend_from_slice(&ir_g);
+            cpu_ap_all.extend_from_slice(cpu.last_ap_out());
+            gpu_ap_all.extend_from_slice(&ap_g);
+            cpu_pf_all.extend_from_slice(cpu.last_pf_out());
+            gpu_pf_all.extend_from_slice(&pf_g);
+            synth.synthesize_hop(&ir_g, &ir_win, &ap_g, &pf_g, f0_g, &mut out_gpu);
+            cpu_all.extend_from_slice(&out_cpu);
+            gpu_all.extend_from_slice(&out_gpu);
+        }
+
+        let (ir_max, ir_snr, ir_cos) = compute_parity_metrics(&cpu_ir_all, &gpu_ir_all);
+        let (ap_max, ap_snr, _) = compute_parity_metrics(&cpu_ap_all, &gpu_ap_all);
+        let (pf_max, pf_snr, _) = compute_parity_metrics(&cpu_pf_all, &gpu_pf_all);
+        let (max_abs, snr_db, cos_sim) = compute_parity_metrics(&cpu_all, &gpu_all);
+        println!(
+            "German VQ=0% Auto-Pitch Male->Claire CPU vs GPU parity (80 hops): neural(IR SNR={ir_snr:.2} dB max={ir_max:.6}, AP SNR={ap_snr:.2} dB max={ap_max:.6}, PF SNR={pf_snr:.2} dB max={pf_max:.6}) | wav(max_abs={max_abs:.6}, SNR={snr_db:.2} dB, cos={cos_sim:.6})"
+        );
+        assert!(ir_cos > 0.99999 && ir_snr > 90.0, "German VQ=0% IR neural parity too low: snr={ir_snr:.2} dB");
+        assert!(ap_snr > 90.0, "German VQ=0% AP neural parity too low: snr={ap_snr:.2} dB");
+        assert!(pf_snr > 90.0, "German VQ=0% PF neural parity too low: snr={pf_snr:.2} dB");
+        assert!(cos_sim > 0.9999, "German VQ=0% wav cosine_sim too low: {cos_sim}");
+        assert!(snr_db > 75.0, "German VQ=0% wav SNR too low: {snr_db:.2} dB");
+        assert!(max_abs < 1e-4, "German VQ=0% wav max_abs too high: {max_abs}");
     }
 
     #[test]

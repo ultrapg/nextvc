@@ -122,7 +122,7 @@ fn run() -> Result<()> {
                 auto_pitch,
                 pitch_semitones,
                 formant_shift,
-                conversion_strength: 1.0,
+                conversion_strength: 0.0,
                 speaker_id: 0,
                 silence_gate_active: false,
             };

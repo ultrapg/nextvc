@@ -1496,6 +1496,101 @@ fn test_live_pipewire_runtime_monitor_toggle_and_4voice_switching() {
     drop(in_sink);
 }
 
+#[test]
+#[ignore]
+fn ab_test_rnnoise_and_agc_on_jabra_and_german_fixtures() {
+    let qa_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa");
+    let out_dir = qa_dir.join("outputs/audio_dsp_ab");
+    let _ = std::fs::create_dir_all(&out_dir);
+
+    let read_wav_48k = |rel: &str| -> Vec<f32> {
+        let mut r = hound::WavReader::open(qa_dir.join(rel)).expect("open fixture");
+        let spec = r.spec();
+        match spec.sample_format {
+            hound::SampleFormat::Int => r
+                .samples::<i16>()
+                .filter_map(|s| s.ok())
+                .map(|s| s as f32 / 32768.0)
+                .collect(),
+            hound::SampleFormat::Float => r.samples::<f32>().filter_map(|s| s.ok()).collect(),
+        }
+    };
+    let write_wav_48k = |name: &str, samples: &[f32]| {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(out_dir.join(name), spec).expect("create wav");
+        for &s in samples {
+            w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)
+                .unwrap();
+        }
+        w.finalize().unwrap();
+    };
+
+    for (tag, fixture) in [
+        ("german_48k", "fixtures/german_male_speech_48k.wav"),
+        ("jabra_german", "fixtures/jabra_band_german_48k.wav"),
+        ("jabra_english", "fixtures/jabra_band_male_48k.wav"),
+        ("noisy_english", "fixtures/noisy_male_speech_48k.wav"),
+    ] {
+        let pcm = read_wav_48k(fixture);
+        // Compare RNNoise ON vs RNNoise OFF in Bypass-equivalent conditioning (HPF + RNNoise + Gate + AGC)
+        for &(rnnoise_on, label) in &[(true, "rnnoise_on"), (false, "rnnoise_off")] {
+            let mut hpf = HighPassFilter::new(48_000, HighPassFilter::DEFAULT_CUTOFF_HZ);
+            let mut ns = NoiseSuppressor::new(rnnoise_on);
+            let mut gate = NoiseGate::new(48_000, true, -55.0);
+            let mut agc = VocalAutoLeveler::new(48_000);
+
+            let mut out = pcm.clone();
+            let mut vad_sum = 0.0_f64;
+            let mut vad_n = 0usize;
+            let mut open_blocks = 0usize;
+            let mut total_blocks = 0usize;
+            for chunk in out.chunks_mut(480) {
+                if chunk.len() < 480 {
+                    continue;
+                }
+                hpf.process_in_place(chunk);
+                ns.process_in_place(chunk);
+                if rnnoise_on {
+                    vad_sum += ns.last_vad_probability() as f64;
+                    vad_n += 1;
+                }
+                gate.process_in_place(chunk);
+                let open = gate.is_open();
+                if open {
+                    open_blocks += 1;
+                }
+                total_blocks += 1;
+                agc.process_in_place(chunk, open);
+            }
+
+            let rms_db = linear_to_db(measure_rms(&out));
+            let peak_db = linear_to_db(out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
+            // Measure 2-7 kHz diff energy vs original
+            let mut hf_in = 0.0_f64;
+            let mut hf_out = 0.0_f64;
+            for i in 1..out.len() {
+                let di = (pcm[i] - pcm[i - 1]) as f64;
+                let do_ = (out[i] - out[i - 1]) as f64;
+                hf_in += di * di;
+                hf_out += do_ * do_;
+            }
+            let hf_db = 10.0 * ((hf_out + 1e-12) / (hf_in + 1e-12)).log10();
+            let avg_vad = if vad_n > 0 { vad_sum / vad_n as f64 } else { 0.0 };
+            println!(
+                "{tag:14} | {label:11} | rms={rms_db:6.1} dB | peak={peak_db:6.1} dB | hf_vs_in={hf_db:+6.2} dB | gate_open={:.0}% | avg_vad={avg_vad:.2}",
+                100.0 * open_blocks as f64 / total_blocks.max(1) as f64
+            );
+            write_wav_48k(&format!("{tag}_{label}.wav"), &out);
+        }
+    }
+}
+
+
 
 
 

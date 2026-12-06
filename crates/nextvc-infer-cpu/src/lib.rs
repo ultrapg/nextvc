@@ -337,10 +337,20 @@ average_pitch = 62.5
         }
         assert!((qst - 15.0).abs() < 0.1, "quiet mic auto-pitch failed: {qst}");
 
-        // Instant first-syllable lock (unvoiced_proba = 0.42 on first frame)
+        // Instant first-syllable provisional lock + click/pop immunity
         let mut fast_tracker = AutoPitchTracker::new();
-        let first_st = fast_tracker.compute_effective_shift_semitones(104, 0.42, -0.5, 57.0, 0.0, true);
-        assert!(first_st > 10.0, "first-syllable lock failed: {first_st}");
+        // Leading 1-frame high-pitched mic click (bin 310 ~516 Hz) MUST NOT poison 110 Hz male speech
+        let _click = fast_tracker.compute_effective_shift_semitones(310, 0.35, -0.5, 57.0, 0.0, true);
+        let first_st = fast_tracker.compute_effective_shift_semitones(104, 0.35, -0.5, 57.0, 0.0, true);
+        let second_st = fast_tracker.compute_effective_shift_semitones(104, 0.10, -0.5, 57.0, 0.0, true);
+        assert!(first_st > 10.0 && second_st > 10.0, "click poisoned baseline: {first_st}, {second_st}");
+
+        // Sustained speaker change (e.g., female speaker takes over mic) auto-recovers in 8 frames
+        let mut handoff_st = 0.0;
+        for _ in 0..10 {
+            handoff_st = fast_tracker.compute_effective_shift_semitones(192, 0.05, 0.0, 57.0, 0.0, true);
+        }
+        assert!(handoff_st.abs() < 1.0, "speaker handoff did not re-lock: {handoff_st}");
 
         // Automatic subtle neural formant shift for cross-gender vs same-gender
         assert_eq!(AutoPitchTracker::auto_formant_shift_semitones(2.0), 0.0);

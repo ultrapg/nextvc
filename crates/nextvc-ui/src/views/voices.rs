@@ -19,6 +19,28 @@ pub fn display_voice_name<'a>(model: &'a ModelMetadata, settings: Option<&'a Voi
         .unwrap_or(&model.name)
 }
 
+/// Formats the compact tuning summary shown at the bottom-left of a voice card.
+pub fn format_voice_card_summary(settings: Option<&VoiceSettings>) -> String {
+    let pitch = settings.map(|s| s.pitch_semitones).unwrap_or(0.0);
+    let auto_p = settings.map(|s| s.auto_pitch).unwrap_or(true);
+    let strength = settings.map(|s| s.conversion_strength).unwrap_or(0.0);
+    let pitch_label = if auto_p && pitch.abs() < 0.05 {
+        "Auto Pitch".to_owned()
+    } else if auto_p {
+        format!("Auto {pitch:+.1} st")
+    } else if pitch.abs() < 0.05 {
+        "0.0 st".to_owned()
+    } else {
+        format!("{pitch:+.1} st")
+    };
+    let timbre_label = if strength <= 0.01 {
+        "Natural".to_owned()
+    } else {
+        format!("VQ {:.0}%", strength * 100.0)
+    };
+    format!("{pitch_label} · {timbre_label}")
+}
+
 /// Renders the Voices library grid and right-hand Voice Inspector panel.
 pub fn show(
     ui: &mut Ui,
@@ -277,20 +299,8 @@ fn show_voice_card(
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let pitch = settings.map(|s| s.pitch_semitones).unwrap_or(0.0);
-                let auto_p = settings.map(|s| s.auto_pitch).unwrap_or(true);
-                let strength = settings.map(|s| s.conversion_strength).unwrap_or(1.0);
-                let pitch_label = if auto_p && pitch.abs() < 0.05 {
-                    "Auto Pitch".to_owned()
-                } else if auto_p {
-                    format!("Auto {pitch:+.1} st")
-                } else if pitch.abs() < 0.05 {
-                    "0.0 st".to_owned()
-                } else {
-                    format!("{pitch:+.1} st")
-                };
                 ui.label(
-                    RichText::new(format!("{pitch_label} · {:.0}%", strength * 100.0))
+                    RichText::new(format_voice_card_summary(settings))
                         .size(11.0)
                         .monospace()
                         .color(palette.text_muted),
@@ -596,21 +606,79 @@ fn show_voice_inspector(
 
         ui.add_space(8.0);
 
-        // Conversion strength (0% to 100%)
-        let mut strength_pct = settings.conversion_strength * 100.0;
-        if widgets::slider_with_reset(
-            ui,
-            palette,
-            "Conversion Strength",
-            &mut strength_pct,
-            0.0..=100.0,
-            100.0,
-            "%",
-            0,
-        ) {
-            settings.conversion_strength = (strength_pct / 100.0).clamp(0.0, 1.0);
-            modified = true;
-        }
+        // Timbre Lock (VQ) — 0% = Natural Cross-Attention (default), >0% = English VQ codebook blend
+        let mut vq_pct = (settings.conversion_strength * 100.0).clamp(0.0, 100.0);
+        let vq_modified = vq_pct > 1.0;
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Timbre Lock (VQ)")
+                        .size(12.5)
+                        .color(palette.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if vq_modified {
+                        let reset_btn = egui::Button::new(
+                            RichText::new("Reset")
+                                .size(10.5)
+                                .color(palette.accent),
+                        )
+                        .fill(palette.accent_soft)
+                        .stroke(Stroke::new(0.8_f32, palette.accent))
+                        .rounding(Rounding::same(5.0))
+                        .min_size(Vec2::new(40.0, 18.0));
+                        if ui.add(reset_btn).clicked() {
+                            vq_pct = 0.0;
+                            settings.conversion_strength = 0.0;
+                            modified = true;
+                        }
+                    }
+                    let val_text = if vq_pct <= 1.0 {
+                        "Natural".to_owned()
+                    } else {
+                        format!("{vq_pct:.0}%")
+                    };
+                    ui.label(
+                        RichText::new(val_text)
+                            .monospace()
+                            .size(12.0)
+                            .strong()
+                            .color(if vq_pct <= 1.0 {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            }),
+                    );
+                });
+            });
+
+            let slider_w = ui.available_width();
+            ui.spacing_mut().slider_width = (slider_w - 8.0).max(80.0);
+            let resp = ui.add(
+                egui::Slider::new(&mut vq_pct, 0.0..=100.0)
+                    .show_value(false)
+                    .trailing_fill(true),
+            );
+            if resp.double_clicked() {
+                vq_pct = 0.0;
+                settings.conversion_strength = 0.0;
+                modified = true;
+            } else if resp.changed() {
+                if vq_pct < 1.0 {
+                    vq_pct = 0.0;
+                }
+                settings.conversion_strength = (vq_pct / 100.0).clamp(0.0, 1.0);
+                modified = true;
+            }
+            ui.label(
+                RichText::new(
+                    "0% uses natural Cross-Attention (cleanest pronunciation in all languages); higher blends English VQ codebook.",
+                )
+                .size(10.5)
+                .color(palette.text_muted),
+            );
+        });
 
         ui.add_space(8.0);
         ui.separator();
@@ -698,7 +766,7 @@ fn show_voice_inspector(
         let is_default_tuning = settings.auto_pitch
             && settings.pitch_semitones.abs() < 0.01
             && settings.formant_shift.abs() < 0.01
-            && (settings.conversion_strength - 1.0).abs() < 0.01
+            && settings.conversion_strength.abs() < 0.01
             && settings.input_gain_db.abs() < 0.01
             && settings.output_gain_db.abs() < 0.01
             && settings.speaker_id == 0;
@@ -721,7 +789,7 @@ fn show_voice_inspector(
                 settings.auto_pitch = true;
                 settings.pitch_semitones = 0.0;
                 settings.formant_shift = 0.0;
-                settings.conversion_strength = 1.0;
+                settings.conversion_strength = 0.0;
                 settings.input_gain_db = 0.0;
                 settings.output_gain_db = 0.0;
                 settings.speaker_id = 0;

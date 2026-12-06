@@ -8,7 +8,7 @@ use nextvc_core::{
 use crate::dsp::{
     sanitize_sample, CrossfadeController, GainSmoother, HighPassFilter, LevelMeterProcessor,
     LevelSnapshot, MixMode, ModelSwitchPhase, NoiseGate, NoiseSuppressor, PostVocoderPolish,
-    ResamplerQuality, SoftKneeLimiter, StreamingResampler, VocalAutoLeveler,
+    ResamplerQuality, SoftKneeLimiter, StreamingResampler, VocalAutoLeveler, VocalPolishProfile,
 };
 
 /// Internal canonical processing sample rate (48 kHz, matching PipeWire and RNNoise).
@@ -51,6 +51,7 @@ pub struct AudioPipeline {
     noise_suppressor: NoiseSuppressor,
     noise_gate: NoiseGate,
     auto_leveler: VocalAutoLeveler,
+    auto_leveler_enabled: bool,
     post_polish: PostVocoderPolish,
     crossfade: CrossfadeController,
     output_gain: GainSmoother,
@@ -122,6 +123,7 @@ impl AudioPipeline {
                 config.noise_gate_threshold_db,
             ),
             auto_leveler: VocalAutoLeveler::new(INTERNAL_SAMPLE_RATE),
+            auto_leveler_enabled: true,
             post_polish: PostVocoderPolish::new(INTERNAL_SAMPLE_RATE),
             crossfade: CrossfadeController::new(INTERNAL_SAMPLE_RATE, initial_mode),
             output_gain: GainSmoother::new(INTERNAL_SAMPLE_RATE, 10.0, config.output_gain_db),
@@ -348,6 +350,21 @@ impl AudioPipeline {
         Ok(())
     }
 
+    /// Selects the post-vocoder vocal polish EQ profile (`StudioSilky` vs `Transparent`).
+    pub fn set_polish_profile(&mut self, profile: VocalPolishProfile) {
+        if self.post_polish.profile() != profile {
+            self.post_polish = PostVocoderPolish::with_profile(INTERNAL_SAMPLE_RATE, profile);
+        }
+    }
+
+    /// Enables or disables the pre-conversion vocal auto-leveler (AGC).
+    pub fn set_auto_leveler_enabled(&mut self, enabled: bool) {
+        self.auto_leveler_enabled = enabled;
+        if !enabled {
+            self.auto_leveler.reset();
+        }
+    }
+
     /// Updates live voice conversion parameters (`pitch_semitones`, `formant_shift`, etc.).
     pub fn update_conversion_params(&mut self, params: ConversionParams) {
         self.conv_params = params;
@@ -533,8 +550,10 @@ impl AudioPipeline {
             // 6a. Gentle Pre-Conversion Vocal Auto-Leveler (frozen when gate_open == false)
             //     operates on a dedicated scratch buffer so Bypass stays completely uncolored.
             self.work_leveler[..n].copy_from_slice(&self.work_bypass[..n]);
-            self.auto_leveler
-                .process_in_place(&mut self.work_leveler[..n], gate_open);
+            if self.auto_leveler_enabled {
+                self.auto_leveler
+                    .process_in_place(&mut self.work_leveler[..n], gate_open);
+            }
 
             // Downsample 48 kHz -> model input rate (e.g. 16 kHz)
             self.model_in_scratch.clear();

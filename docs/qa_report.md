@@ -198,3 +198,20 @@ Verified on `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` 
 
 - **Full-Stack 48 kHz CPU vs GPU Parity (`9.0 s`, `432,000` samples, `conv_male -> Claire #58`)**: **`pearson = 0.9999995`**, **`spectral_convergence = 0.000278`**, `CPU 2.27–2.93 ms/hop`, `GPU Iris 540 12.48 ms/hop` (`94.69 dB` f32 auto-pitch parity in `nextvc-infer-gpu`).
 - **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.
+
+---
+
+## 13. `VQ = 0%` Multilingual Natural Mode (German + English + Jabra HFP) Final Release ZIP Verification
+
+Verified directly on the final unpacked release archive `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`, `sha256sum -c SHA256SUMS.txt` `OK` for all 5 files) after setting default `conversion_strength = 0.0` (pure Beatrice v2 4-layer Cross-Attention, matching upstream `beatrice-vst` `vq_num_neighbors = 0`), pre-Beatrice plosive peak-ceiling fix, and click-immune `AutoPitchTracker`:
+
+| Full-Stack 48 kHz Case (Unpacked ZIP Binary, `VQ = 0%`) | Median F0 / p90 F0 | HNR | Silence Floor | Peak / RMS | Clicks / Clipping | Multimodal Listening Verdict |
+|---------------------------------------------------------|--------------------|-----|---------------|------------|-------------------|------------------------------|
+| `vq0_german_to_claire.wav` (`112 Hz` German male -> `Claire #58`) | **`212.9 / 264.7 Hz`** | `4.81 dB` | `-73.2 dBFS` | `-5.50 / -22.9 dBFS` | `0 / 0` | **PASS** — Razor-sharp German pronunciation (`ü/ö/ch/r`), completely human female voice |
+| `vq0_german_to_elena.wav` (`112 Hz` German male -> `Elena #186`) | **`206.5 / 255.3 Hz`** | `4.86 dB` | `-66.1 dBFS` | `-4.83 / -23.0 dBFS` | `0 / 0` | **PASS** — Warm, natural studio German female alto-mezzo |
+| `vq0_jabra_german_to_claire.wav` (`16 kHz` Jabra HFP German -> `Claire #58`) | **`211.6 / 265.5 Hz`** | `4.68 dB` | **`-89.2 dBFS`** | `-6.16 / -23.2 dBFS` | `0 / 0` | **PASS** — Crisp, clean, natural German female even over 16 kHz headset bandwidth |
+| `vq0_english_to_claire.wav` (`123 Hz` English male -> `Claire #58`) | **`202.2 / 237.5 Hz`** | `2.25 dB` | **`-89.1 dBFS`** | `-4.74 / -26.1 dBFS` | `0 / 0` | **PASS** — Zero VQ slurring (`0.000` octave jumps), natural conversational female English |
+| `live_vq0_german_to_claire.wav` (**Live PipeWire `NextVCVirtualMic`**) | **`212.8 / 270.9 Hz`** | `4.88 dB` | **`-120.0 dBFS`** | `-3.91 / -23.1 dBFS` | `0 / 0` | **PASS** — Studio-clean live German female speech straight out of `NextVC Virtual Microphone` |
+
+- **Inference Speed (`VQ = 0%`)**: CPU AVX2 (2T) **`1.49–1.63 ms/hop`** (`RTF = 0.149`); Intel Iris 540 Vulkan **`9.28 ms/hop`** (`RTF = 0.928`, real-time on integrated GPU; `96.29 dB` English / `132.94 dB` German neural IR CPU-vs-GPU parity).
+- **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.
