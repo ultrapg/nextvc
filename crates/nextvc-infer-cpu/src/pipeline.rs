@@ -25,9 +25,8 @@ use crate::pool::{set_current_thread_affinity, WorkerPool};
 /// Default kNN-VC top-k neighbor count (`6` balances crisp female timbre & smooth vowel transitions).
 pub const DEFAULT_VQ_TOPK: usize = 6;
 
-/// Default voiced-only aperiodic fizz attenuation scale (`0.82x` on strongly voiced vowels,
-/// smoothly ramping to `1.0x` on consonants `unvoiced_proba >= 0.45` so `/s/`, `/f/`, `/t/` stay crisp).
-pub const DEFAULT_VOICED_AP_SCALE: f32 = 0.82;
+/// Default voiced-only aperiodic scale (`1.0` = pure trained Beatrice v2 glottal breath balance).
+pub const DEFAULT_VOICED_AP_SCALE: f32 = 1.0;
 
 /// Bounded KV cache depth per interleaved phase in `PhoneExtractor` self-attention
 /// (`128 * 40 ms = 5.12 s` of streaming context per phase).
@@ -1057,7 +1056,7 @@ impl CpuConverter {
             synth_out: [0.0; OUT_HOP_LENGTH],
             frame_idx: 0,
             vq_topk: DEFAULT_VQ_TOPK,
-            auto_formant_enabled: true,
+            auto_formant_enabled: false,
             voiced_ap_scale: DEFAULT_VOICED_AP_SCALE,
             silence_opt_enabled: true,
             silent_hops: 0,

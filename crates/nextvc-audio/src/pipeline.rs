@@ -128,7 +128,7 @@ impl AudioPipeline {
                 config.noise_gate_threshold_db,
             ),
             auto_leveler: VocalAutoLeveler::new(INTERNAL_SAMPLE_RATE),
-            auto_leveler_enabled: true,
+            auto_leveler_enabled: false,
             post_polish: PostVocoderPolish::new(INTERNAL_SAMPLE_RATE),
             crossfade: CrossfadeController::new(INTERNAL_SAMPLE_RATE, initial_mode),
             output_gain: GainSmoother::new(INTERNAL_SAMPLE_RATE, 10.0, config.output_gain_db),

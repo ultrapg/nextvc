@@ -244,3 +244,19 @@ Verified directly on the final unpacked release archive `/home/marvin/Dokumente/
 | `live_16k_clean_german_claire.wav` (**Live PipeWire 16 kHz Mono Jabra Spec -> `NextVCVirtualMic`**) | `216.9 / 269.2 Hz` | **`4.84 dB`** | **`-91.6 dBFS`** | `0` (`ratio 1.11`) | `0 / 0` | **PASS** — Glass-clean, buttery smooth, `octave_jump_rate = 0.0065`, zero choppiness live |
 
 - **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.
+
+---
+
+## 16. Pure-Engine Overhaul — Strictly Offline Release ZIP Verification (`50/50` Offline Unit Tests)
+
+Verified **100% offline** (zero PipeWire/PulseAudio/ALSA/vmic/hardware device access) on `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`, `sha256sum -c SHA256SUMS.txt` `OK` for all 5 files) after removing all artificial DSP/vocoder hacks (`push_with_watermark_servo` removed, `auto_leveler_enabled = false`, `PostVocoderPolish::Transparent` pass-through, `60 Hz` HPF, `DEFAULT_VOICED_AP_SCALE = 1.0`, `auto_formant = false`, 320-bin running median-histogram `AutoPitchTracker` with `-2.0 st` conversational female grounding, `[-12, +11]` clamp, `0.85x` M2F intonation, `tanh` soft ceiling above `MIDI 59.5`, and `0.85/0.15` F0 smoothing):
+
+| Offline Full-Stack Case (Unpacked ZIP Binary) | Median F0 (`p10–p90`) | HNR | Silence Floor | Octave Jump Rate | Boundary Clicks / Ratio | Multimodal Listening Verdict |
+|-----------------------------------------------|-----------------------|-----|---------------|------------------|-------------------------|------------------------------|
+| `zip_pure_german_claire.wav` (German -> `Claire #58`) | **`193.8 Hz`** (`172.3–230.4`) | `4.48 dB` | `-73.6 dBFS` | `0.005` | `0` (`ratio 0.98`) | **PASS** — Grounded, relaxed, natural German adult woman; zero pitchiness or buzz |
+| `zip_pure_german_elena.wav` (German -> `Elena #186`) | **`188.1 Hz`** (`167.2–222.6`) | `4.44 dB` | `-68.1 dBFS` | `0.010` | `0` (`ratio 1.02`) | **PASS** — Warm, grounded German alto-mezzo |
+| `zip_pure_jabra_de_claire.wav` (`16 kHz` Jabra German -> `Claire #58`) | **`191.9 Hz`** (`170.9–226.7`) | `4.19 dB` | `-83.1 dBFS` | **`0.000`** | `0` (`ratio 1.04`) | **PASS** — Smooth, natural German female even over 16 kHz headset band |
+| `zip_pure_english_claire.wav` (English -> `Claire #58`) | **`183.0 Hz`** (`147.8–215.7`) | `2.46 dB` | `-90.2 dBFS` | **`0.000`** | `0` (`ratio 1.02`) | **PASS** — Grounded conversational English female, zero falsetto spikes |
+| `zip_pure_female_marcus.wav` (English -> `Marcus #30`) | **`110.9 Hz`** (`100.1–129.4`) | `2.50 dB` | `-93.8 dBFS` | **`0.000`** | `0` (`ratio 1.00`) | **PASS** — Natural, warm male baritone |
+
+- **Full-Stack Offline 10 s German CPU vs GPU Parity (`480,000` samples)**: **`pearson = 0.99999934`**, **`SNR = 58.91 dB`**, **`spectral_convergence = 0.000369`** (`96.73 dB` English / `132.35 dB` German IR f32 parity in `nextvc-infer-gpu`).

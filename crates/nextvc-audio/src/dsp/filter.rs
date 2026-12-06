@@ -189,8 +189,8 @@ impl Biquad {
     }
 }
 
-/// 80 Hz 2nd-order Butterworth High-Pass Filter stripping microphone rumble,
-/// 50/60 Hz AC hum, desk bumps, and sub-bass before RNNoise and Beatrice feature extraction.
+/// 60 Hz 2nd-order Butterworth High-Pass Filter stripping sub-bass microphone rumble
+/// and desk bumps while preserving warm voice fundamentals completely untouched.
 #[derive(Debug, Clone)]
 pub struct HighPassFilter {
     biquad: Biquad,
@@ -198,8 +198,8 @@ pub struct HighPassFilter {
 }
 
 impl HighPassFilter {
-    /// Default studio vocal rumble cutoff (80 Hz).
-    pub const DEFAULT_CUTOFF_HZ: f64 = 80.0;
+    /// Default transparent sub-bass rumble cutoff (60 Hz).
+    pub const DEFAULT_CUTOFF_HZ: f64 = 60.0;
 
     pub fn new(sample_rate: u32, cutoff_hz: f64) -> Self {
         Self {

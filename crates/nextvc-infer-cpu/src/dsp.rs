@@ -136,20 +136,34 @@ pub fn sample_pitch(logits: &[f32; PITCH_BINS], pitch_shift_semitones: f32) -> S
 /// indicates pitch-halving/doubling ambiguity (accepting real leaps sustained for 2+ frames).
 ///
 /// Shared by both `nextvc-infer-cpu` and `nextvc-infer-gpu`.
-/// Default voiced F0 micro-jitter smoothing weight (`0.60` current + `0.40` previous)
-/// for sustained-vowel micro-jitter (`|diff| <= 3.5` bins = `0.44 st`).
-pub const DEFAULT_F0_SMOOTH_ALPHA: f32 = 0.60;
-/// Maximum bin delta (`3.5` bins = `0.44 st`) treated as sustained-vowel micro-jitter
-/// (larger pitch glides pass through untouched with zero lag).
-pub const DEFAULT_F0_SMOOTH_MAX_BINS: f32 = 3.5;
+/// Default voiced F0 micro-jitter smoothing weight (`0.85` current + `0.15` previous)
+/// for tiny sustained-vowel micro-jitter (`|diff| <= 2.5` bins = `0.31 st`), preserving
+/// natural human vocal micro-prosody.
+pub const DEFAULT_F0_SMOOTH_ALPHA: f32 = 0.85;
+/// Maximum bin delta (`2.5` bins = `0.31 st`) treated as sustained-vowel micro-jitter
+/// (all real pitch glides and natural vibrato pass through untouched).
+pub const DEFAULT_F0_SMOOTH_MAX_BINS: f32 = 2.5;
+
+/// Histogram range for running voiced-pitch median (`bins 32..352`, ~69 Hz to ~698 Hz).
+pub const PITCH_HIST_MIN_BIN: usize = 32;
+pub const PITCH_HIST_LEN: usize = 320;
+/// Natural conversational target pitch offset (`-2.0 st`) for high female manifests (`>= 56.0 MIDI`)
+/// so Claire (`57.0 -> 55.0 / ~196 Hz`) and Elena (`56.5 -> 54.5 / ~190 Hz`) sit in a grounded adult register.
+pub const FEMALE_NATURAL_TARGET_OFFSET_ST: f32 = 2.0;
+/// Smooth soft-knee ceiling onset for upward M2F auto-pitch (`MIDI 59.5` = `bin 212.0` ≈ `254 Hz`).
+pub const M2F_SOFT_CEILING_BINS: f32 = (59.5 - 33.0) * 8.0; // 212.0
+/// Smooth soft-knee compression span (`16.0` bins = `2.0 st`, asymptotic cap `MIDI 61.5 ≈ 285 Hz`).
+pub const M2F_SOFT_CEILING_SPAN_BINS: f32 = 16.0;
+/// Gentle intonation scaling factor (`0.85x`) around speaker median on upward cross-gender shifts (`> +5 st`).
+pub const M2F_INTONATION_SCALE: f32 = 0.85;
 
 #[derive(Debug, Clone)]
 pub struct AutoPitchTracker {
-    src_pitch_bins_ema: f32,
-    voiced_frames: u32,
+    /// Running voiced-pitch bin histogram over `PITCH_HIST_MIN_BIN..PITCH_HIST_MIN_BIN + PITCH_HIST_LEN`.
+    hist: [u16; PITCH_HIST_LEN],
+    hist_total: u32,
+    src_median_bins: f32,
     pending_seed_q: Option<f32>,
-    outlier_streak: u8,
-    outlier_ema: f32,
     prev_voiced_q: Option<usize>,
     prev_voiced_cont_bins: Option<f32>,
     pending_jump_frames: u8,
@@ -161,11 +175,10 @@ pub struct AutoPitchTracker {
 impl AutoPitchTracker {
     pub fn new() -> Self {
         Self {
-            src_pitch_bins_ema: 0.0,
-            voiced_frames: 0,
+            hist: [0; PITCH_HIST_LEN],
+            hist_total: 0,
+            src_median_bins: 0.0,
             pending_seed_q: None,
-            outlier_streak: 0,
-            outlier_ema: 0.0,
             prev_voiced_q: None,
             prev_voiced_cont_bins: None,
             pending_jump_frames: 0,
@@ -182,11 +195,10 @@ impl AutoPitchTracker {
     }
 
     pub fn reset(&mut self) {
-        self.src_pitch_bins_ema = 0.0;
-        self.voiced_frames = 0;
+        self.hist.fill(0);
+        self.hist_total = 0;
+        self.src_median_bins = 0.0;
         self.pending_seed_q = None;
-        self.outlier_streak = 0;
-        self.outlier_ema = 0.0;
         self.prev_voiced_q = None;
         self.prev_voiced_cont_bins = None;
         self.pending_jump_frames = 0;
@@ -194,16 +206,15 @@ impl AutoPitchTracker {
     }
 
     /// Resets only the short-term octave-jump & micro-jitter history (e.g., on silence sleep entry)
-    /// while keeping the learned speaker pitch baseline across brief conversational pauses.
+    /// while keeping the learned speaker pitch median across brief conversational pauses.
     pub fn reset_short_term_history(&mut self) {
         self.pending_seed_q = None;
-        self.outlier_streak = 0;
         self.prev_voiced_q = None;
         self.prev_voiced_cont_bins = None;
         self.pending_jump_frames = 0;
     }
 
-    /// Converts a Beatrice manifest `average_pitch` (MIDI note, e.g., `60.0` = C4) into
+    /// Converts a Beatrice manifest `average_pitch` (MIDI note, e.g., `57.0` = A3) into
     /// Beatrice quantized pitch bin units (`8.0` bins per semitone above A1 = MIDI 33 = 55 Hz).
     #[inline]
     pub fn midi_to_pitch_bins(average_pitch_midi: f32) -> f32 {
@@ -211,9 +222,19 @@ impl AutoPitchTracker {
             .clamp(1.0, (PITCH_BINS - 1) as f32)
     }
 
-    /// Computes subtle automatic neural `embed_formant_shift` (in semitones) for cross-gender
-    /// pitch shifts when `auto_pitch` is active: eliminates masculine chest-formant bleed on
-    /// upward M2F conversion (`~+0.50 st`) while staying `0.0` for same-gender conversion.
+    /// Computes grounded conversational target pitch in MIDI notes (`-2.0 st` on high female
+    /// manifests `>= 56.0 MIDI` so adult female speech sits naturally around `190–200 Hz`).
+    #[inline]
+    pub fn natural_target_midi(manifest_avg_pitch_midi: f32) -> f32 {
+        if manifest_avg_pitch_midi >= 56.0 {
+            manifest_avg_pitch_midi - FEMALE_NATURAL_TARGET_OFFSET_ST
+        } else {
+            manifest_avg_pitch_midi
+        }
+    }
+
+    /// Computes subtle automatic neural `embed_formant_shift` (in semitones) if explicitly enabled
+    /// (disabled by default in `CpuConverter` so Beatrice's trained Cross-Attention stays uncolored).
     #[inline]
     pub fn auto_formant_shift_semitones(auto_pitch_shift_st: f32) -> f32 {
         if auto_pitch_shift_st > 4.0 {
@@ -231,14 +252,46 @@ impl AutoPitchTracker {
         self.last_auto_shift_semitones
     }
 
-    /// Zero-latency 1-frame causal octave-jump stabilizer + gentle voiced F0 micro-jitter smoothing.
-    ///
-    /// - If a voiced frame jumps by more than `8` semitones (`64` bins) from the previous
-    ///   coherent voiced pitch AND exhibits octave ambiguity (`half_pitch_proba > 0.20` or
-    ///   `double_pitch_proba > 0.20`), holds the previous coherent bin for 1 frame. If the
-    ///   leap persists for 2 consecutive frames, accepts it immediately.
-    /// - For tiny sustained-vowel micro-jitter (`<= 3` bins = `0.375 st`), lightly smooths
-    ///   continuous `f0_hz` (`0.72` current + `0.28` prev) without blurring real pitch glides.
+    /// Recomputes the exact 50th-percentile voiced pitch bin from the bounded histogram.
+    #[inline]
+    fn recompute_median(&mut self) {
+        if self.hist_total == 0 {
+            self.src_median_bins = 0.0;
+            return;
+        }
+        let target = self.hist_total.div_ceil(2);
+        let mut acc = 0u32;
+        for (idx, &cnt) in self.hist.iter().enumerate() {
+            acc += cnt as u32;
+            if acc >= target {
+                self.src_median_bins = (PITCH_HIST_MIN_BIN + idx) as f32;
+                return;
+            }
+        }
+    }
+
+    /// Adds one confirmed voiced pitch bin to the histogram with slow aging (`>= 512` frames)
+    /// so mid-sentence spikes cannot drift the median while speaker handoffs adapt cleanly.
+    #[inline]
+    fn push_hist_bin(&mut self, bin: usize) {
+        if !(PITCH_HIST_MIN_BIN..PITCH_HIST_MIN_BIN + PITCH_HIST_LEN).contains(&bin) {
+            return;
+        }
+        if self.hist_total >= 512 {
+            let mut new_total = 0u32;
+            for c in &mut self.hist {
+                *c >>= 1;
+                new_total += *c as u32;
+            }
+            self.hist_total = new_total;
+        }
+        self.hist[bin - PITCH_HIST_MIN_BIN] =
+            self.hist[bin - PITCH_HIST_MIN_BIN].saturating_add(1);
+        self.hist_total += 1;
+        self.recompute_median();
+    }
+
+    /// Zero-latency 1-frame causal octave-jump stabilizer + light sustained-vowel F0 micro-jitter smoothing.
     pub fn stabilize_raw_pitch(&mut self, raw: SampledPitch, energy: f32) -> SampledPitch {
         if raw.unvoiced_proba >= 0.55 || energy <= -1.45 {
             self.pending_jump_frames = 0;
@@ -281,14 +334,8 @@ impl AutoPitchTracker {
         SampledPitch { f0_hz, ..raw }
     }
 
-    /// Updates the voiced pitch estimate and returns the total effective semitone shift
-    /// (automatic target-voice adaptation + manual fine-tuning offset).
-    ///
-    /// Click/breath/plosive resilience:
-    /// - Requires 2 consecutive coherent voiced frames (`<= 16` bins = `2 st`) before committing
-    ///   the baseline (while applying a provisional frame-0 shift so word 1 starts clean).
-    /// - If 8 consecutive coherent voiced frames disagree with the current baseline by `> 72` bins
-    ///   (`9 st`), automatically re-locks to the new speaker register.
+    /// Updates the running voiced-pitch median and returns the effective baseline shift
+    /// in semitones (`auto_shift` clamped to `[-12.0, +11.0]` + manual offset).
     pub fn compute_effective_shift_semitones(
         &mut self,
         raw_q_pitch: usize,
@@ -299,12 +346,12 @@ impl AutoPitchTracker {
         auto_pitch_enabled: bool,
     ) -> f32 {
         let raw_f = raw_q_pitch as f32;
-        if self.voiced_frames == 0 {
+        if self.hist_total == 0 {
             if unvoiced_proba < 0.40 && energy > -1.40 && (32..=320).contains(&raw_q_pitch) {
                 if let Some(seed) = self.pending_seed_q {
                     if (raw_f - seed).abs() <= 16.0 {
-                        self.src_pitch_bins_ema = 0.5 * (seed + raw_f);
-                        self.voiced_frames = 2;
+                        self.push_hist_bin(seed.round() as usize);
+                        self.push_hist_bin(raw_q_pitch);
                         self.pending_seed_q = None;
                     } else {
                         self.pending_seed_q = Some(raw_f);
@@ -315,41 +362,15 @@ impl AutoPitchTracker {
             } else {
                 self.pending_seed_q = None;
             }
-        } else if unvoiced_proba < 0.25 && energy > -1.45 && (32..=360).contains(&raw_q_pitch) {
-            let dev = (raw_f - self.src_pitch_bins_ema).abs();
-            if dev <= 72.0 {
-                self.outlier_streak = 0;
-                if self.voiced_frames < 15 {
-                    self.voiced_frames += 1;
-                    let alpha = 1.0 / (self.voiced_frames as f32);
-                    self.src_pitch_bins_ema += alpha * (raw_f - self.src_pitch_bins_ema);
-                } else {
-                    let delta = (0.015 * (raw_f - self.src_pitch_bins_ema)).clamp(-0.20, 0.20);
-                    self.src_pitch_bins_ema += delta;
-                }
-            } else {
-                if self.outlier_streak == 0 || (raw_f - self.outlier_ema).abs() <= 24.0 {
-                    let next = self.outlier_streak.saturating_add(1);
-                    if self.outlier_streak == 0 {
-                        self.outlier_ema = raw_f;
-                    } else {
-                        self.outlier_ema += (raw_f - self.outlier_ema) / (next as f32);
-                    }
-                    self.outlier_streak = next;
-                    if self.outlier_streak >= 8 {
-                        self.src_pitch_bins_ema = self.outlier_ema;
-                        self.voiced_frames = 8;
-                        self.outlier_streak = 0;
-                    }
-                } else {
-                    self.outlier_streak = 1;
-                    self.outlier_ema = raw_f;
-                }
-            }
+        } else if unvoiced_proba < 0.25
+            && energy > -1.45
+            && (PITCH_HIST_MIN_BIN..PITCH_HIST_MIN_BIN + PITCH_HIST_LEN).contains(&raw_q_pitch)
+        {
+            self.push_hist_bin(raw_q_pitch);
         }
 
-        let active_baseline = if self.voiced_frames > 0 {
-            Some(self.src_pitch_bins_ema)
+        let active_baseline = if self.hist_total > 0 {
+            Some(self.src_median_bins)
         } else {
             self.pending_seed_q
         };
@@ -364,15 +385,18 @@ impl AutoPitchTracker {
             return manual_pitch_semitones;
         }
 
-        let target_bins = Self::midi_to_pitch_bins(target_avg_pitch_midi);
+        let target_midi = Self::natural_target_midi(target_avg_pitch_midi);
+        let target_bins = Self::midi_to_pitch_bins(target_midi);
         let auto_st = ((target_bins - baseline) / (PITCH_BINS_PER_OCTAVE as f32 / 12.0))
-            .clamp(-16.0, 16.0);
+            .clamp(-12.0, 11.0);
         self.last_auto_shift_semitones = auto_st;
         auto_st + manual_pitch_semitones
     }
 
-    /// Decodes logits, applies zero-latency octave-jump stabilization, updates online
-    /// source pitch tracking, and returns the shifted [`SampledPitch`].
+    /// Decodes logits, applies octave-jump & light micro-jitter stabilization, updates the
+    /// running voiced-pitch median, and computes the grounded target [`SampledPitch`]
+    /// (with gentle `0.85x` intonation scaling and smooth soft-knee ceiling above `MIDI 59.5`
+    /// on upward M2F shifts so emphasized syllables never shoot into squeaky falsetto).
     pub fn sample_pitch_with_auto(
         &mut self,
         logits: &[f32; PITCH_BINS],
@@ -381,7 +405,7 @@ impl AutoPitchTracker {
         params: &ConversionParams,
     ) -> SampledPitch {
         let raw = self.stabilize_raw_pitch(decode_raw_pitch(logits), energy);
-        // Guard baseline tracker against octave-ambiguous frames
+        // Guard median histogram against octave-ambiguous frames
         let eff_unvoiced = if raw.half_pitch_proba > 0.30 || raw.double_pitch_proba > 0.30 {
             1.0
         } else {
@@ -395,15 +419,49 @@ impl AutoPitchTracker {
             params.pitch_semitones,
             params.auto_pitch,
         );
-        shift_sampled_pitch(raw, eff_shift)
+
+        let auto_st = self.last_auto_shift_semitones;
+        if params.auto_pitch && auto_st > 5.0 {
+            let baseline = if self.hist_total > 0 {
+                self.src_median_bins
+            } else {
+                self.pending_seed_q.unwrap_or(raw.quantized_pitch as f32)
+            };
+            let raw_cont_bins = ((raw.f0_hz / 55.0).max(1.0).log2()
+                * PITCH_BINS_PER_OCTAVE as f32)
+                .clamp(1.0, (PITCH_BINS - 1) as f32);
+            let dev_bins = raw_cont_bins - baseline;
+            let shift_bins = eff_shift * (PITCH_BINS_PER_OCTAVE as f32 / 12.0);
+            let mut out_cont = baseline + M2F_INTONATION_SCALE * dev_bins + shift_bins;
+
+            // Smooth soft-knee ceiling above MIDI 59.5 (~254 Hz) to prevent squeaky falsetto spikes
+            // (respects positive manual pitch offset if the user explicitly dials pitch higher)
+            let knee = M2F_SOFT_CEILING_BINS
+                + params.pitch_semitones.max(0.0) * (PITCH_BINS_PER_OCTAVE as f32 / 12.0);
+            if out_cont > knee {
+                let over = (out_cont - knee) / M2F_SOFT_CEILING_SPAN_BINS;
+                out_cont = knee + M2F_SOFT_CEILING_SPAN_BINS * over.tanh();
+            }
+
+            let out_cont = out_cont.clamp(1.0, (PITCH_BINS - 1) as f32);
+            let quantized_pitch = (out_cont.round() as usize).clamp(1, PITCH_BINS - 1);
+            let f0_hz = 55.0 * 2.0_f32.powf(out_cont / PITCH_BINS_PER_OCTAVE as f32);
+            SampledPitch {
+                quantized_pitch,
+                f0_hz,
+                ..raw
+            }
+        } else {
+            shift_sampled_pitch(raw, eff_shift)
+        }
     }
 
     /// Returns the currently tracked source speaking pitch in Hz (if at least one voiced frame was seen).
     pub fn tracked_source_f0_hz(&self) -> Option<f32> {
-        if self.voiced_frames == 0 {
+        if self.hist_total == 0 {
             None
         } else {
-            Some(55.0 * 2.0_f32.powf(self.src_pitch_bins_ema / PITCH_BINS_PER_OCTAVE as f32))
+            Some(55.0 * 2.0_f32.powf(self.src_median_bins / PITCH_BINS_PER_OCTAVE as f32))
         }
     }
 }

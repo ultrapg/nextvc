@@ -739,8 +739,12 @@ impl BeatriceStateOffsets {
         let ap_dw_ring = alloc(256 * 32);
         let pf_embed_ring = alloc(256 * 2);
         let pf_dw_ring = alloc(256 * 32);
-        let octave_guard_state = alloc(5);
-        let auto_pitch_state = alloc(4);
+        // Short-term history cleared on silence deep-sleep:
+        // [prev_voiced_q, pending_jump_frames, prev_voiced_cont_bins, pending_seed_q]
+        let octave_guard_state = alloc(4);
+        // Persistent AutoPitchTracker median histogram preserved across silence sleep:
+        // [src_median_bins, hist_total, resolved_auto_formant_shift, hist[320] (bins 32..352)]
+        let auto_pitch_state = alloc(3 + 320);
 
         Self {
             phone_embed_ring,

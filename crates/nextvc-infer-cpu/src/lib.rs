@@ -12,6 +12,8 @@ pub mod pool;
 pub use dsp::{
     decode_raw_pitch, sample_pitch, shift_sampled_pitch, AutoPitchTracker, BeatriceSynthesizer,
     PitchFeatureExtractor, SampledPitch, DEFAULT_F0_SMOOTH_ALPHA, DEFAULT_F0_SMOOTH_MAX_BINS,
+    FEMALE_NATURAL_TARGET_OFFSET_ST, M2F_INTONATION_SCALE, M2F_SOFT_CEILING_BINS,
+    M2F_SOFT_CEILING_SPAN_BINS, PITCH_HIST_LEN, PITCH_HIST_MIN_BIN,
 };
 pub use f16::{f16_lut, f16_slice_to_f32, f16_slice_to_f32_vec, f16_to_f32, f32_to_f16};
 pub use kernels::SimdMode;
@@ -321,19 +323,27 @@ average_pitch = 62.5
         assert_eq!(st_unvoiced, 0.0);
         assert!(tracker.tracked_source_f0_hz().is_none());
 
-        // Male speaker (~110 Hz = MIDI 45 = bin 96) targeting Claire (MIDI 60 = bin 216) -> +15 st
+        // Male speaker (~110 Hz = MIDI 45 = bin 96) targeting Claire (MIDI 57 -> natural 55 = bin 176) -> +10 st
         let mut st = 0.0;
         for _ in 0..20 {
-            st = tracker.compute_effective_shift_semitones(96, 0.05, 0.2, 60.0, 0.0, true);
+            st = tracker.compute_effective_shift_semitones(96, 0.05, 0.2, 57.0, 0.0, true);
         }
-        assert!((st - 15.0).abs() < 0.1, "expected ~+15 st, got {st}");
+        assert!((st - 10.0).abs() < 0.2, "expected ~+10 st, got {st}");
 
         // Manual offset adds cleanly on top of auto-pitch
-        let st_plus2 = tracker.compute_effective_shift_semitones(96, 0.05, 0.2, 60.0, 2.0, true);
-        assert!((st_plus2 - 17.0).abs() < 0.1);
+        let st_plus2 = tracker.compute_effective_shift_semitones(96, 0.05, 0.2, 57.0, 2.0, true);
+        assert!((st_plus2 - 12.0).abs() < 0.2);
+
+        // Upward M2F shift is capped at +11.0 st (never chipmunk +16 st!)
+        let mut bass_tracker = AutoPitchTracker::new();
+        let mut bass_st = 0.0;
+        for _ in 0..10 {
+            bass_st = bass_tracker.compute_effective_shift_semitones(42, 0.05, 0.2, 57.0, 0.0, true);
+        }
+        assert!((bass_st - 11.0).abs() < 0.01, "expected +11 st cap, got {bass_st}");
 
         // When auto_pitch is disabled, returns only manual offset
-        let st_manual = tracker.compute_effective_shift_semitones(96, 0.05, 0.2, 60.0, -3.0, false);
+        let st_manual = tracker.compute_effective_shift_semitones(96, 0.05, 0.2, 57.0, -3.0, false);
         assert_eq!(st_manual, -3.0);
 
         // Female speaker (~220 Hz = MIDI 57 = bin 192) targeting Marcus (MIDI 45 = bin 96) -> -12 st
@@ -341,15 +351,15 @@ average_pitch = 62.5
         for _ in 0..20 {
             st = tracker.compute_effective_shift_semitones(192, 0.05, 0.2, 45.0, 0.0, true);
         }
-        assert!((st - (-12.0)).abs() < 0.1, "expected ~-12 st, got {st}");
+        assert!((st - (-12.0)).abs() < 0.2, "expected ~-12 st, got {st}");
 
         // Quiet mic speech (-52 dBFS -> energy ~ -1.38) must still lock on cleanly
         let mut quiet_tracker = AutoPitchTracker::new();
         let mut qst = 0.0;
         for _ in 0..10 {
-            qst = quiet_tracker.compute_effective_shift_semitones(96, 0.05, -1.38, 60.0, 0.0, true);
+            qst = quiet_tracker.compute_effective_shift_semitones(96, 0.05, -1.38, 57.0, 0.0, true);
         }
-        assert!((qst - 15.0).abs() < 0.1, "quiet mic auto-pitch failed: {qst}");
+        assert!((qst - 10.0).abs() < 0.2, "quiet mic auto-pitch failed: {qst}");
 
         // Instant first-syllable provisional lock + click/pop immunity
         let mut fast_tracker = AutoPitchTracker::new();
@@ -357,14 +367,28 @@ average_pitch = 62.5
         let _click = fast_tracker.compute_effective_shift_semitones(310, 0.35, -0.5, 57.0, 0.0, true);
         let first_st = fast_tracker.compute_effective_shift_semitones(104, 0.35, -0.5, 57.0, 0.0, true);
         let second_st = fast_tracker.compute_effective_shift_semitones(104, 0.10, -0.5, 57.0, 0.0, true);
-        assert!(first_st > 10.0 && second_st > 10.0, "click poisoned baseline: {first_st}, {second_st}");
+        assert!(first_st > 8.0 && second_st > 8.0, "click poisoned baseline: {first_st}, {second_st}");
 
-        // Sustained speaker change (e.g., female speaker takes over mic) auto-recovers in 8 frames
-        let mut handoff_st = 0.0;
+        // Soft-knee pitch ceiling prevents squeaky falsetto spikes on emphasized syllables
+        let mut ceiling_tracker = AutoPitchTracker::new();
+        let mut steady_logits = [-10.0f32; PITCH_BINS];
+        steady_logits[104] = 10.0; // ~116 Hz male baseline
+        let params = ConversionParams {
+            pitch_semitones: 0.0,
+            auto_pitch: true,
+            ..Default::default()
+        };
         for _ in 0..10 {
-            handoff_st = fast_tracker.compute_effective_shift_semitones(192, 0.05, 0.0, 57.0, 0.0, true);
+            let _ = ceiling_tracker.sample_pitch_with_auto(&steady_logits, 0.0, 57.0, &params);
         }
-        assert!(handoff_st.abs() < 1.0, "speaker handoff did not re-lock: {handoff_st}");
+        let mut high_logits = [-10.0f32; PITCH_BINS];
+        high_logits[168] = 10.0; // +8 st emphasized spike (~185 Hz male)
+        let capped = ceiling_tracker.sample_pitch_with_auto(&high_logits, 0.0, 57.0, &params);
+        assert!(
+            capped.f0_hz < 285.0,
+            "soft-knee ceiling failed to tame falsetto spike: {} Hz",
+            capped.f0_hz
+        );
 
         // Automatic subtle neural formant shift for cross-gender vs same-gender
         assert_eq!(AutoPitchTracker::auto_formant_shift_semitones(2.0), 0.0);

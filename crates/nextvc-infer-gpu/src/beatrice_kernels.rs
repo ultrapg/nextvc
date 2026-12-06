@@ -907,12 +907,12 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
             raw_cont = clamp(b_sum / w_sum, 1.0, 447.0);
         }
 
-        // 1. Zero-latency 1-frame causal octave-jump stabilizer + gentle voiced F0 micro-jitter smoothing
+        // 1. Zero-latency 1-frame causal octave-jump stabilizer + light voiced F0 micro-jitter smoothing
         //    Matches `AutoPitchTracker::stabilize_raw_pitch` bit-for-bit!
         let ap_st = hop.auto_pitch_state;
-        // Short-term history (5 floats right before ap_st, cleared on silence sleep):
-        // [0]=prev_voiced_q, [1]=pending_jump, [2]=prev_voiced_cont_bins, [3]=pending_seed_q, [4]=outlier_streak
-        let og_st = ap_st - 5u;
+        // Short-term history (4 floats right before ap_st, cleared on silence sleep):
+        // [0]=prev_voiced_q, [1]=pending_jump, [2]=prev_voiced_cont_bins, [3]=pending_seed_q
+        let og_st = ap_st - 4u;
         var q_stab = q_best_clamped;
         var cont_stab = raw_cont;
         if (unvoiced_proba >= 0.55 || hop.energy_now <= -1.45) {
@@ -935,8 +935,8 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
                 }
             }
             if (!held) {
-                if (prev_cont_f >= 0.5 && abs(raw_cont - prev_cont_f) <= 3.5) {
-                    cont_stab = 0.60 * raw_cont + 0.40 * prev_cont_f;
+                if (prev_cont_f >= 0.5 && abs(raw_cont - prev_cont_f) <= 2.5) {
+                    cont_stab = 0.85 * raw_cont + 0.15 * prev_cont_f;
                 }
                 state[og_st + 1u] = 0.0;
                 state[og_st] = f32(q_best_clamped);
@@ -944,22 +944,26 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
             }
         }
 
-        // 2. Hardened AutoPitchTracker (2-frame coherent seed + 8-frame outlier recovery)
-        //    Matches `nextvc_infer_cpu::AutoPitchTracker::compute_effective_shift_semitones` bit-for-bit!
-        var ema = state[ap_st];
-        var vframes = state[ap_st + 1u];
+        // 2. Grounded, drift-free median-histogram AutoPitchTracker (2-frame coherent seed + aging)
+        //    Matches `nextvc_infer_cpu::AutoPitchTracker::sample_pitch_with_auto` bit-for-bit!
+        var src_median = state[ap_st];
+        var hist_total = u32(state[ap_st + 1u] + 0.5);
         var pending_seed = state[og_st + 3u];
-        var outlier_streak = state[og_st + 4u];
-        var outlier_ema = state[ap_st + 3u];
+        let hist_base = ap_st + 3u;
         let eff_unvoiced = select(unvoiced_proba, 1.0, half_proba > 0.30 || dbl_proba > 0.30);
         let raw_f = f32(q_stab);
 
-        if (vframes < 0.5) {
+        var push_count: u32 = 0u;
+        var push_b0: u32 = 0u;
+        var push_b1: u32 = 0u;
+
+        if (hist_total == 0u) {
             if (eff_unvoiced < 0.40 && hop.energy_now > -1.40 && q_stab >= 32u && q_stab <= 320u) {
                 if (pending_seed >= 0.5) {
                     if (abs(raw_f - pending_seed) <= 16.0) {
-                        ema = 0.5 * (pending_seed + raw_f);
-                        vframes = 2.0;
+                        push_b0 = u32(floor(pending_seed + 0.5));
+                        push_b1 = q_stab;
+                        push_count = 2u;
                         pending_seed = 0.0;
                     } else {
                         pending_seed = raw_f;
@@ -970,65 +974,79 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
             } else {
                 pending_seed = 0.0;
             }
-        } else if (eff_unvoiced < 0.25 && hop.energy_now > -1.45 && q_stab >= 32u && q_stab <= 360u) {
-            let dev = abs(raw_f - ema);
-            if (dev <= 72.0) {
-                outlier_streak = 0.0;
-                if (vframes < 14.5) {
-                    vframes = vframes + 1.0;
-                    let alpha = 1.0 / vframes;
-                    ema = ema + alpha * (raw_f - ema);
-                } else {
-                    let step = clamp(0.015 * (raw_f - ema), -0.20, 0.20);
-                    ema = ema + step;
+        } else if (eff_unvoiced < 0.25 && hop.energy_now > -1.45 && q_stab >= 32u && q_stab < 352u) {
+            push_b0 = q_stab;
+            push_count = 1u;
+        }
+
+        for (var p_idx: u32 = 0u; p_idx < push_count; p_idx = p_idx + 1u) {
+            let b = select(push_b0, push_b1, p_idx == 1u);
+            if (b >= 32u && b < 352u) {
+                if (hist_total >= 512u) {
+                    var new_tot: u32 = 0u;
+                    for (var k: u32 = 0u; k < 320u; k = k + 1u) {
+                        let c = u32(state[hist_base + k] + 0.5) >> 1u;
+                        state[hist_base + k] = f32(c);
+                        new_tot = new_tot + c;
+                    }
+                    hist_total = new_tot;
                 }
-            } else {
-                if (outlier_streak < 0.5 || abs(raw_f - outlier_ema) <= 24.0) {
-                    let next_s = min(outlier_streak + 1.0, 255.0);
-                    if (outlier_streak < 0.5) {
-                        outlier_ema = raw_f;
-                    } else {
-                        outlier_ema = outlier_ema + (raw_f - outlier_ema) / next_s;
+                let slot = hist_base + (b - 32u);
+                let prev_c = u32(state[slot] + 0.5);
+                state[slot] = f32(min(prev_c + 1u, 65535u));
+                hist_total = hist_total + 1u;
+
+                let target_rank = (hist_total + 1u) >> 1u;
+                var acc: u32 = 0u;
+                for (var k: u32 = 0u; k < 320u; k = k + 1u) {
+                    acc = acc + u32(state[hist_base + k] + 0.5);
+                    if (acc >= target_rank) {
+                        src_median = f32(32u + k);
+                        break;
                     }
-                    outlier_streak = next_s;
-                    if (outlier_streak >= 7.5) {
-                        ema = outlier_ema;
-                        vframes = 8.0;
-                        outlier_streak = 0.0;
-                    }
-                } else {
-                    outlier_streak = 1.0;
-                    outlier_ema = raw_f;
                 }
             }
         }
-        state[ap_st] = ema;
-        state[ap_st + 1u] = vframes;
+
+        state[ap_st] = src_median;
+        state[ap_st + 1u] = f32(hist_total);
         state[og_st + 3u] = pending_seed;
-        state[og_st + 4u] = outlier_streak;
-        state[ap_st + 3u] = outlier_ema;
+        // Auto-formant disabled by default so Beatrice's trained Cross-Attention stays uncolored
+        state[ap_st + 2u] = 0.0;
 
-        let has_baseline = vframes >= 0.5 || pending_seed >= 0.5;
-        let baseline = select(pending_seed, ema, vframes >= 0.5);
+        let has_baseline = hist_total > 0u || pending_seed >= 0.5;
+        let baseline = select(pending_seed, src_median, hist_total > 0u);
 
+        var auto_st: f32 = 0.0;
         var eff_shift = hop.pitch_shift_semitones;
-        var auto_formant: f32 = 0.0;
         if (hop.auto_pitch_enabled != 0u && has_baseline) {
-            let target_bins = clamp((hop.target_avg_pitch_midi - 33.0) * 8.0, 1.0, 447.0);
-            let auto_st = clamp((target_bins - baseline) * 0.125, -16.0, 16.0);
+            let target_midi = select(
+                hop.target_avg_pitch_midi,
+                hop.target_avg_pitch_midi - 2.0,
+                hop.target_avg_pitch_midi >= 56.0,
+            );
+            let target_bins = clamp((target_midi - 33.0) * 8.0, 1.0, 447.0);
+            auto_st = clamp((target_bins - baseline) * 0.125, -12.0, 11.0);
             eff_shift = auto_st + hop.pitch_shift_semitones;
-            if (auto_st > 4.0) {
-                auto_formant = clamp((auto_st - 4.0) * 0.085, 0.0, 0.55);
-            } else if (auto_st < -4.0) {
-                auto_formant = clamp((auto_st + 4.0) * 0.06, -0.35, 0.0);
-            }
         }
-        state[ap_st + 2u] = auto_formant;
 
-        // 3. Apply continuous sub-bin shift matching `shift_sampled_pitch`
+        // 3. Apply grounded pitch shift: 0.85x M->F intonation + smooth tanh soft-knee ceiling above MIDI 59.5
         var q_shifted: f32 = f32(q_stab);
         var f0_hz: f32 = 55.0 * exp2(cont_stab / 96.0);
-        if (eff_shift != 0.0) {
+        if (hop.auto_pitch_enabled != 0u && auto_st > 5.0) {
+            let dev_bins = cont_stab - baseline;
+            let shift_bins = eff_shift * 8.0;
+            var out_cont = baseline + 0.85 * dev_bins + shift_bins;
+            let knee = 212.0 + max(hop.pitch_shift_semitones, 0.0) * 8.0;
+            if (out_cont > knee) {
+                let over = (out_cont - knee) / 16.0;
+                out_cont = knee + 16.0 * tanh(over);
+            }
+            out_cont = clamp(out_cont, 1.0, 447.0);
+            let rounded = select(floor(out_cont + 0.5), ceil(out_cont - 0.5), out_cont < 0.0);
+            q_shifted = clamp(rounded, 1.0, 447.0);
+            f0_hz = 55.0 * exp2(out_cont / 96.0);
+        } else if (eff_shift != 0.0) {
             let shifted_cont = clamp(cont_stab + eff_shift * 8.0, 1.0, 447.0);
             // Match Rust f32::round() (round half away from zero)
             let rounded = select(floor(shifted_cont + 0.5), ceil(shifted_cont - 0.5), shifted_cont < 0.0);

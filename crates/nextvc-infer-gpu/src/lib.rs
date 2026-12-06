@@ -315,8 +315,8 @@ mod tests {
         assert!(snr_db > 85.0, "Auto-pitch CPU vs GPU SNR too low: {snr_db:.2} dB");
         assert!(max_abs < 1e-4, "Auto-pitch CPU vs GPU max_abs too high: {max_abs}");
         assert!(
-            gpu_f0_sum > 160.0,
-            "Expected auto_pitch to adapt male ~75 Hz speaker up to female register (>160 Hz), got {gpu_f0_sum:.1} Hz"
+            gpu_f0_sum > 125.0,
+            "Expected auto_pitch to adapt male ~75 Hz speaker up cleanly (>125 Hz), got {gpu_f0_sum:.1} Hz"
         );
     }
 

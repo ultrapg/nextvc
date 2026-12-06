@@ -3,17 +3,14 @@ use crate::dsp::{db_to_linear, Biquad};
 /// Studio post-vocoder tonal polish profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VocalPolishProfile {
-    /// Clean neutral studio polish optimized for `noise_suppression = false`:
-    /// - 10.5 kHz Butterworth gentle LPF (eliminates residual vocoder HF fizz without boosting air)
-    /// - -1.0 dB @ 135 Hz (Q=1.4) trims masculine chest boom while preserving 200-250 Hz female F0 warmth
-    /// - -0.8 dB @ 2.8 kHz (Q=1.5) gently tames neural-vocoder upper-mid nasal/telephonic edge
-    /// - 0 dB HF shelf (zero amplification of vocoder aperiodic fizz!)
+    /// Pure 100% transparent pass-through (zero artificial EQ coloration, zero expander pumping,
+    /// letting Beatrice v2's own trained 768-pt dynamic neural post-filter shine untouched).
     #[default]
-    StudioClean,
-    /// Air-boosted studio polish (+1.2 dB @ 6.8 kHz shelf + 11.4 kHz LPF; useful when RNNoise is enabled).
-    StudioSilky,
-    /// Pure transparent vocal band: 11.4 kHz anti-imaging LPF only, zero in-band EQ.
     Transparent,
+    /// Optional gentle studio polish (10.5 kHz LPF + -1.0 dB @ 135 Hz + -0.8 dB @ 2.8 kHz + gentle expander).
+    StudioClean,
+    /// Optional air-boosted polish (+1.2 dB @ 6.8 kHz shelf + 11.4 kHz LPF + gentle expander).
+    StudioSilky,
 }
 
 /// Post-Vocoder De-Hiss & Studio Vocal Clarity Polish (48 kHz, converted path only).
@@ -71,14 +68,20 @@ impl PostVocoderPolish {
     pub const AIR_SHELF_GAIN_DB: f64 = 1.2;
 
     pub fn new(sample_rate: u32) -> Self {
-        Self::with_profile(sample_rate, VocalPolishProfile::StudioClean)
+        Self::with_profile(sample_rate, VocalPolishProfile::Transparent)
     }
 
     pub fn with_profile(sample_rate: u32, profile: VocalPolishProfile) -> Self {
         let sr = sample_rate.max(8000) as f32;
-        let (lpf_hz, chest_trim, de_honk, silky_air_shelf) = match profile {
+        let (anti_imaging_lpf, chest_trim, de_honk, silky_air_shelf) = match profile {
+            VocalPolishProfile::Transparent => (
+                Biquad::identity(),
+                Biquad::identity(),
+                Biquad::identity(),
+                Biquad::identity(),
+            ),
             VocalPolishProfile::StudioClean => (
-                Self::CLEAN_LPF_HZ,
+                Biquad::butterworth_lowpass(sample_rate, Self::CLEAN_LPF_HZ),
                 Biquad::peaking_eq(
                     sample_rate,
                     Self::CHEST_TRIM_HZ,
@@ -94,7 +97,7 @@ impl PostVocoderPolish {
                 Biquad::identity(), // Zero HF fizz boost!
             ),
             VocalPolishProfile::StudioSilky => (
-                Self::ANTI_IMAGING_HZ,
+                Biquad::butterworth_lowpass(sample_rate, Self::ANTI_IMAGING_HZ),
                 Biquad::peaking_eq(
                     sample_rate,
                     Self::CHEST_TRIM_HZ,
@@ -114,12 +117,6 @@ impl PostVocoderPolish {
                     Self::AIR_SHELF_GAIN_DB,
                 ),
             ),
-            VocalPolishProfile::Transparent => (
-                Self::ANTI_IMAGING_HZ,
-                Biquad::identity(),
-                Biquad::identity(),
-                Biquad::identity(),
-            ),
         };
 
         Self {
@@ -135,7 +132,7 @@ impl PostVocoderPolish {
             hiss_threshold_lin: db_to_linear(-50.0),
             pause_floor_gain: db_to_linear(-12.0),
             deep_silence_floor_gain: db_to_linear(-20.0),
-            anti_imaging_lpf: Biquad::butterworth_lowpass(sample_rate, lpf_hz),
+            anti_imaging_lpf,
             chest_trim,
             de_honk,
             silky_air_shelf,
@@ -174,6 +171,12 @@ impl PostVocoderPolish {
         input_gate_open: bool,
         input_silence_active: bool,
     ) {
+        // Pure 100% transparent pass-through: zero EQ coloration, zero expander pumping!
+        if self.profile == VocalPolishProfile::Transparent {
+            self.expander_gain = 1.0;
+            return;
+        }
+
         for s in buf.iter_mut() {
             // 1. Subtle natural studio vocal clarity EQ (zero latency, f64 state)
             let mut y = self.anti_imaging_lpf.process_sample(*s);

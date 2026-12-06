@@ -1163,26 +1163,26 @@ fn measure_rms(samples: &[f32]) -> f32 {
 fn test_high_pass_filter_strips_rumble_and_preserves_voice() {
     let mut hpf = HighPassFilter::new(48_000, HighPassFilter::DEFAULT_CUTOFF_HZ);
 
-    // 30 Hz sub-bass rumble -> strongly attenuated (~ -17 dB for 2nd-order Butterworth @ 80 Hz)
+    // 30 Hz sub-bass rumble -> strongly attenuated (~ -12 dB for 2nd-order Butterworth @ 60 Hz)
     let mut rumble = generate_sine(30.0, 48_000, 48_000, 0.5);
     let in_rms = measure_rms(&rumble[16_000..]);
     hpf.process_in_place(&mut rumble);
     let out_rms = measure_rms(&rumble[16_000..]);
     let atten_db = 20.0 * (out_rms / in_rms).log10();
     assert!(
-        atten_db < -15.0,
-        "Expected 30 Hz rumble attenuation < -15 dB, got {atten_db:.2} dB"
+        atten_db < -11.0,
+        "Expected 30 Hz rumble attenuation < -11 dB at 60 Hz cutoff, got {atten_db:.2} dB"
     );
 
-    // 60 Hz AC hum -> clearly attenuated (~ -6 dB)
+    // 60 Hz corner -> exact Butterworth -3.01 dB point
     hpf.reset();
     let mut hum = generate_sine(60.0, 48_000, 48_000, 0.5);
     let hum_in = measure_rms(&hum[16_000..]);
     hpf.process_in_place(&mut hum);
     let hum_db = 20.0 * (measure_rms(&hum[16_000..]) / hum_in).log10();
     assert!(
-        hum_db < -4.0,
-        "Expected 60 Hz AC hum attenuation < -4 dB, got {hum_db:.2} dB"
+        (-3.5..=-2.5).contains(&hum_db),
+        "Expected 60 Hz Butterworth -3 dB corner, got {hum_db:.2} dB"
     );
 
     // 300 Hz & 2 kHz speech -> passed transparently (> -0.3 dB)
@@ -1255,11 +1255,20 @@ fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
 
 #[test]
 fn test_post_vocoder_polish_eq_and_latency_safe_dehiss() {
-    let mut polish = PostVocoderPolish::new(48_000);
+    use nextvc_audio::VocalPolishProfile;
 
-    // 1. Verify studio vocal clarity EQ frequency response (active speech, gate open)
+    // 0. Default profile is 100% Transparent pass-through (zero EQ coloration, zero expander pumping)
+    let mut default_polish = PostVocoderPolish::new(48_000);
+    assert_eq!(default_polish.profile(), VocalPolishProfile::Transparent);
+    let orig = generate_sine(440.0, 48_000, 4800, 0.3);
+    let mut pass = orig.clone();
+    default_polish.process_in_place(&mut pass, false, true);
+    assert_eq!(pass, orig);
+
+    // 1. Verify optional StudioClean EQ frequency response (active speech, gate open)
+    let mut polish = PostVocoderPolish::with_profile(48_000, VocalPolishProfile::StudioClean);
     let measure_eq_db = |freq: f32| -> f32 {
-        let mut p = PostVocoderPolish::new(48_000);
+        let mut p = PostVocoderPolish::with_profile(48_000, VocalPolishProfile::StudioClean);
         let mut sig = generate_sine(freq, 48_000, 24_000, 0.3);
         let in_rms = measure_rms(&sig[8_000..]);
         p.process_in_place(&mut sig, true, false);
