@@ -1,0 +1,17 @@
+[model]
+version = "2.0.0-rc.0"
+name = "Marcus"
+description = """
+Deep, resonant English male baritone voice (derived from LibriTTS-R speaker #30).
+"""
+
+[voice.0]
+name = "Marcus"
+description = """
+Deep, resonant English male baritone voice (derived from LibriTTS-R speaker #30).
+"""
+average_pitch = 45.0
+
+[voice.0.portrait]
+path = ""
+description = ""

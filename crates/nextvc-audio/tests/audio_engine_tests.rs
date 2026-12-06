@@ -1,0 +1,1236 @@
+use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nextvc_audio::{
+    db_to_linear, linear_to_db, process_buffer_for_qa, resolve_physical_input_device,
+    resolve_physical_output_device, AtomicLevelMeter, AudioBackendType, AudioEngine,
+    AudioEngineOptions, CrossfadeController, GainSmoother, HighPassFilter, LevelMeterProcessor,
+    MixMode, ModelSwitchPhase, NoiseGate, NoiseSuppressor, OfflineAudioPipeline,
+    PostVocoderPolish, ResamplerQuality, SoftKneeLimiter, StreamingResampler, UnderrunSmoother,
+    VocalAutoLeveler, LIMITER_CEILING_LINEAR,
+};
+use nextvc_core::{
+    AudioConfig, ConversionParams, EngineStatus, NextVCError, PerformancePreset, Result,
+    StreamingVoiceConverter,
+};
+
+/// Mock Beatrice v2-shaped streaming converter (16 kHz in, hop 160 -> 24 kHz out, hop 240).
+/// Generates a clean phase-continuous tone (at `tone_hz`) modulated by input RMS energy,
+/// or passes resampled input directly when `tone_hz == 0.0`.
+struct MockBeatriceConverter {
+    tone_hz: f32,
+    phase: f32,
+    backend_name: &'static str,
+    live_counter: Option<Arc<AtomicUsize>>,
+    saw_silence_gate: Arc<AtomicBool>,
+}
+
+impl MockBeatriceConverter {
+    fn new(tone_hz: f32) -> Self {
+        Self {
+            tone_hz,
+            phase: 0.0,
+            backend_name: "Mock-CPU",
+            live_counter: None,
+            saw_silence_gate: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn tracked(
+        tone_hz: f32,
+        live_counter: Arc<AtomicUsize>,
+        max_observed_live: Arc<AtomicUsize>,
+    ) -> Self {
+        let now_live = live_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        max_observed_live.fetch_max(now_live, Ordering::SeqCst);
+        Self {
+            tone_hz,
+            phase: 0.0,
+            backend_name: "Mock-Tracked",
+            live_counter: Some(live_counter),
+            saw_silence_gate: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Drop for MockBeatriceConverter {
+    fn drop(&mut self) {
+        if let Some(c) = &self.live_counter {
+            c.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl StreamingVoiceConverter for MockBeatriceConverter {
+    fn process_hop(
+        &mut self,
+        input: &[f32],
+        params: &ConversionParams,
+        output: &mut [f32],
+    ) -> Result<()> {
+        assert_eq!(input.len(), 160);
+        assert_eq!(output.len(), 240);
+        if params.silence_gate_active {
+            self.saw_silence_gate.store(true, Ordering::Relaxed);
+            output.fill(0.0);
+            return Ok(());
+        }
+
+        if self.tone_hz <= 0.0 {
+            // Simple linear upsample 160 -> 240 (1.5x)
+            for (i, out) in output.iter_mut().enumerate() {
+                let pos = (i as f32) * (160.0 / 240.0);
+                let idx = (pos as usize).min(158);
+                let frac = pos - idx as f32;
+                *out = input[idx] * (1.0 - frac) + input[idx + 1] * frac;
+            }
+        } else {
+            let energy = (input.iter().map(|s| s * s).sum::<f32>() / input.len() as f32).sqrt();
+            let amp = (energy * 1.414).min(0.6);
+            let step = TAU * self.tone_hz / 24_000.0;
+            for out in output.iter_mut() {
+                *out = self.phase.sin() * amp;
+                self.phase = (self.phase + step) % TAU;
+            }
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+    }
+
+    fn input_sample_rate(&self) -> u32 {
+        16_000
+    }
+
+    fn output_sample_rate(&self) -> u32 {
+        24_000
+    }
+
+    fn input_hop_samples(&self) -> usize {
+        160
+    }
+
+    fn output_hop_samples(&self) -> usize {
+        240
+    }
+
+    fn active_backend_name(&self) -> &str {
+        self.backend_name
+    }
+}
+
+fn generate_sine(freq_hz: f32, sample_rate: u32, num_samples: usize, amp: f32) -> Vec<f32> {
+    (0..num_samples)
+        .map(|i| amp * (TAU * freq_hz * i as f32 / sample_rate as f32).sin())
+        .collect()
+}
+
+fn max_second_derivative(samples: &[f32]) -> f32 {
+    if samples.len() < 3 {
+        return 0.0;
+    }
+    let mut max_d2 = 0.0_f32;
+    for w in samples.windows(3) {
+        let d2 = (w[2] - 2.0 * w[1] + w[0]).abs();
+        if d2 > max_d2 {
+            max_d2 = d2;
+        }
+    }
+    max_d2
+}
+
+#[test]
+fn test_gain_smoother_ramping_and_clamping() {
+    let mut gain = GainSmoother::new(48_000, 10.0, 0.0);
+    assert!((gain.current_linear() - 1.0).abs() < 1e-5);
+
+    // Clamp above +24 dB
+    gain.set_target_db(40.0);
+    let mut buf = vec![1.0_f32; 960];
+    gain.process_in_place(&mut buf);
+    let expected_max = db_to_linear(24.0);
+    assert!((buf[959] - expected_max).abs() < 1e-3);
+    // Smooth monotonic ramp across first 480 samples (zero jump!)
+    for i in 1..480 {
+        assert!(buf[i] >= buf[i - 1] - 1e-5);
+        assert!((buf[i] - buf[i - 1]).abs() < 0.05);
+    }
+
+    // Clamp below -24 dB
+    gain.set_immediate_db(-60.0);
+    assert!((gain.current_linear() - db_to_linear(-24.0)).abs() < 1e-5);
+}
+
+#[test]
+fn test_noise_gate_hysteresis_and_silence_hint() {
+    let mut gate = NoiseGate::new(48_000, true, -30.0);
+    assert!(!gate.is_open());
+
+    // 1. Sustained quiet noise (-60 dBFS) stays closed and triggers silence_gate_active
+    let mut quiet = generate_sine(200.0, 48_000, 4800, db_to_linear(-60.0));
+    gate.process_in_place(&mut quiet);
+    assert!(!gate.is_open());
+    assert!(gate.silence_gate_active());
+    let quiet_rms = (quiet.iter().map(|s| s * s).sum::<f32>() / quiet.len() as f32).sqrt();
+    assert!(quiet_rms < 1e-4, "Quiet signal should be attenuated, got {quiet_rms}");
+
+    // 2. Loud speech (-12 dBFS) opens gate immediately & clears silence_gate_active
+    let mut speech = generate_sine(300.0, 48_000, 2400, db_to_linear(-12.0));
+    gate.process_in_place(&mut speech);
+    assert!(gate.is_open());
+    assert!(!gate.silence_gate_active());
+    let tail_rms = (speech[1200..].iter().map(|s| s * s).sum::<f32>() / 1200.0).sqrt();
+    assert!(tail_rms > 0.15, "Speech should pass cleanly, got {tail_rms}");
+
+    // 3. Quiet consonant inside hysteresis band (-32 dBFS, between -30 open and -34 close)
+    //    must keep gate cleanly OPEN without chattering!
+    let mut consonant = generate_sine(300.0, 48_000, 9600, db_to_linear(-32.0));
+    gate.process_in_place(&mut consonant);
+    assert!(gate.is_open(), "Hysteresis band must prevent gate chattering");
+
+    // 4. Drop back to silence for 400 ms -> closes smoothly after hold+release
+    let mut silence = vec![0.0_f32; 19_200];
+    gate.process_in_place(&mut silence);
+    assert!(!gate.is_open());
+    assert!(gate.silence_gate_active());
+}
+
+#[test]
+fn test_noise_suppressor_48k_arbitrary_blocks() {
+    let mut ns = NoiseSuppressor::new(true);
+    let mut signal = generate_sine(300.0, 48_000, 4800, 0.25);
+
+    // Feed irregular block sizes (not multiples of 480) to verify zero-alloc FIFO alignment
+    for chunk in signal.chunks_mut(137) {
+        ns.process_in_place(chunk);
+    }
+
+    assert!(signal.iter().all(|s| s.is_finite()));
+    let tail_energy: f32 = signal[960..].iter().map(|s| s * s).sum();
+    assert!(tail_energy > 0.01, "Denoised speech-band tone should remain audible");
+
+    // Toggle off smoothly
+    ns.set_enabled(false);
+    let mut tail = generate_sine(300.0, 48_000, 2400, 0.25);
+    ns.process_in_place(&mut tail);
+    assert!(tail.iter().all(|s| s.is_finite()));
+    assert_eq!(ns.latency_samples(), 0);
+}
+
+#[test]
+fn test_soft_knee_limiter_strict_ceiling_and_nan_safety() {
+    let mut limiter = SoftKneeLimiter::new(48_000, true);
+    let mut hot = generate_sine(440.0, 48_000, 9600, 12.0); // +21.5 dBFS extreme overdrive
+    hot[500] = f32::NAN;
+    hot[501] = f32::INFINITY;
+    hot[502] = f32::NEG_INFINITY;
+
+    limiter.process_in_place(&mut hot);
+
+    for (i, &s) in hot.iter().enumerate() {
+        assert!(s.is_finite(), "Non-finite sample at {i}: {s}");
+        assert!(
+            s.abs() <= LIMITER_CEILING_LINEAR + 1e-6,
+            "Limiter exceeded -0.1 dBFS ceiling at {i}: {s}"
+        );
+    }
+    let peak_db = linear_to_db(hot.iter().map(|s| s.abs()).fold(0.0_f32, f32::max));
+    assert!(peak_db <= -0.099, "Peak dBFS must be <= -0.1 dBFS, got {peak_db}");
+}
+
+#[test]
+fn test_level_meter_accuracy_and_atomic_transport() {
+    let atomic = AtomicLevelMeter::new();
+    let mut proc = LevelMeterProcessor::new(48_000);
+
+    // Full-scale 1 kHz sine: peak ~= 0 dBFS, RMS ~= -3.01 dBFS
+    let sine = generate_sine(1000.0, 48_000, 24_000, 1.0);
+    for chunk in sine.chunks(480) {
+        let snap = proc.process(chunk);
+        atomic.store(snap.peak_db, snap.rms_db);
+    }
+    let loaded = atomic.load();
+    assert!(loaded.peak_db > -0.2 && loaded.peak_db <= 0.0, "peak={}", loaded.peak_db);
+    assert!(
+        (loaded.rms_db - (-3.01)).abs() < 0.4,
+        "Expected RMS near -3.01 dBFS, got {}",
+        loaded.rms_db
+    );
+
+    // Feed silence -> peak decays ballistically after hold window
+    let silence = vec![0.0_f32; 48_000];
+    for chunk in silence.chunks(480) {
+        let snap = proc.process(chunk);
+        atomic.store(snap.peak_db, snap.rms_db);
+    }
+    let decayed = atomic.load();
+    assert!(decayed.peak_db < -15.0, "Expected ballistic decay, got {}", decayed.peak_db);
+    assert!(decayed.rms_db < -40.0, "Expected RMS decay, got {}", decayed.rms_db);
+}
+
+#[test]
+fn test_streaming_resampler_arbitrary_rates() {
+    for &(in_sr, out_sr) in &[
+        (48_000, 16_000),
+        (24_000, 48_000),
+        (44_100, 48_000),
+        (96_000, 48_000),
+        (48_000, 48_000),
+    ] {
+        let mut r = StreamingResampler::new(in_sr, out_sr, 120, ResamplerQuality::Balanced)
+            .expect("resampler init");
+        let input = generate_sine(440.0, in_sr, in_sr as usize / 2, 0.5);
+        let mut out = Vec::with_capacity(out_sr as usize);
+        for chunk in input.chunks(240) {
+            r.process(chunk, &mut out).expect("resample");
+        }
+        let expected = (input.len() as f64 * out_sr as f64 / in_sr as f64) as usize;
+        assert!(
+            out.len().abs_diff(expected) < 512,
+            "{in_sr}->{out_sr}: expected ~{expected}, got {}",
+            out.len()
+        );
+        assert!(out.iter().all(|s| s.is_finite()));
+        let peak = out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.4 && peak < 0.6, "{in_sr}->{out_sr}: unexpected peak {peak}");
+    }
+}
+
+#[test]
+fn test_crossfade_zero_raw_mic_leakage_during_model_switch() {
+    let mut cf = CrossfadeController::new(48_000, MixMode::Converted);
+    cf.begin_model_switch();
+
+    // Run 15 ms (720 samples) -> fade-out (10 ms = 480 samples) finishes cleanly to silence
+    for i in 0..720 {
+        let out = cf.mix_sample(0.95, 0.4); // loud 0.95 raw mic MUST NEVER leak!
+        if i >= 480 {
+            assert_eq!(out, 0.0, "Post-fadeout sample {i} must be strict 0.0 silence");
+        }
+    }
+    assert!(cf.ready_to_unload_old_model());
+    assert_eq!(cf.switch_phase(), ModelSwitchPhase::SilentWaitingUnload);
+
+    // Loading phase: strictly 0.0 regardless of loud raw mic!
+    cf.mark_loading();
+    for _ in 0..4800 {
+        let out = cf.mix_sample(0.99, 0.99);
+        assert_eq!(out, 0.0, "Raw mic leaked during SilentLoading!");
+    }
+
+    // Load failure: stays strictly 0.0 muted!
+    cf.finish_model_switch_err();
+    for _ in 0..2400 {
+        let out = cf.mix_sample(0.99, 0.99);
+        assert_eq!(out, 0.0, "Raw mic leaked during FailedMuted!");
+    }
+
+    // Recovery: smooth 15 ms fade-in back to converted audio
+    cf.finish_model_switch_ok();
+    let mut fade_in = Vec::with_capacity(800);
+    for _ in 0..800 {
+        fade_in.push(cf.mix_sample(0.99, 0.5));
+    }
+    assert_eq!(cf.switch_phase(), ModelSwitchPhase::Normal);
+    assert!((fade_in[799] - 0.5).abs() < 1e-5);
+    assert!(max_second_derivative(&fade_in) < 0.01, "Fade-in must be smooth");
+}
+
+#[test]
+fn test_offline_qa_pipeline_conversion_bypass_and_zero_leakage() {
+    let mut cfg = AudioConfig::default();
+    cfg.noise_suppression = false;
+    cfg.noise_gate_enabled = false;
+    cfg.conversion_enabled = true;
+    cfg.buffer_preset = PerformancePreset::Balanced;
+
+    // 1. Full 48k -> 16k -> Beatrice mock (hop 160->240) -> 48k conversion
+    let input = generate_sine(220.0, 48_000, 48_000, 0.5);
+    let res = process_buffer_for_qa(
+        &input,
+        48_000,
+        48_000,
+        &cfg,
+        &ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(440.0))),
+    )
+    .expect("qa process");
+
+    assert_eq!(res.non_finite_count, 0);
+    assert!(res.peak_abs > 0.2 && res.peak_abs <= LIMITER_CEILING_LINEAR + 1e-5);
+    assert!(res.hops_executed >= 95, "Expected ~100 hops in 1s, got {}", res.hops_executed);
+    assert!(
+        res.algorithmic_latency_ms < 30.0,
+        "Audio DSP + resampler overhead should be low (<30ms), got {:.2} ms",
+        res.algorithmic_latency_ms
+    );
+
+    // Check smooth hop boundaries (no clicks in steady-state region)
+    let steady = &res.output[4800..res.output.len() - 480];
+    let d2 = max_second_derivative(steady);
+    assert!(d2 < 0.05, "Detected hop boundary click/discontinuity: max d2 = {d2}");
+
+    // 2. Bypass mode preserves full 48 kHz bandwidth (18 kHz tone above 16 kHz Nyquist!)
+    let mut bypass_cfg = cfg.clone();
+    bypass_cfg.conversion_enabled = false;
+    let hi_tone = generate_sine(18_000.0, 48_000, 24_000, 0.4);
+    let bypass_res = process_buffer_for_qa(
+        &hi_tone,
+        48_000,
+        48_000,
+        &bypass_cfg,
+        &ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(440.0))),
+    )
+    .expect("bypass qa");
+    let bypass_tail_peak = bypass_res.output[4800..]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        bypass_tail_peak > 0.35,
+        "Bypass mode must preserve full 48 kHz bandwidth (18 kHz tone), got peak {bypass_tail_peak}"
+    );
+
+    // 3. Scripted mid-stream model switch inside OfflineAudioPipeline: ZERO raw mic leakage!
+    let mut offline = OfflineAudioPipeline::new(
+        48_000,
+        48_000,
+        cfg.clone(),
+        ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(440.0))),
+    )
+    .expect("offline init");
+
+    let loud_raw = generate_sine(1000.0, 48_000, 480, 0.8);
+    let mut out = Vec::with_capacity(24_000);
+    // Warm up 100 ms
+    for _ in 0..10 {
+        offline.process_chunk(&loud_raw, &mut out).unwrap();
+    }
+    // Begin model switch
+    offline.pipeline_mut().crossfade_mut().begin_model_switch();
+    // Run 30 ms fade-out
+    for _ in 0..3 {
+        offline.process_chunk(&loud_raw, &mut out).unwrap();
+    }
+    assert!(offline.pipeline_mut().crossfade().ready_to_unload_old_model());
+    let _old = offline.pipeline_mut().take_converter();
+    offline.pipeline_mut().crossfade_mut().mark_loading();
+
+    let silent_start = out.len();
+    // Run 100 ms while loading with loud 0.8 raw mic input
+    for _ in 0..10 {
+        offline.process_chunk(&loud_raw, &mut out).unwrap();
+    }
+    let silent_end = out.len();
+    // Skip first ~96 samples of limiter lookahead tail from fade-out, verify strict 0.0 silence!
+    let silent_region = &out[(silent_start + 120)..silent_end];
+    let leak_peak = silent_region.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    assert!(
+        leak_peak < 1e-6,
+        "Raw microphone leaked during model switch! peak={leak_peak}"
+    );
+}
+
+#[test]
+fn test_underrun_smoother_clickless_recovery() {
+    let (mut prod, mut cons) = rtrb::RingBuffer::<f32>::new(256);
+    let mut smoother = UnderrunSmoother::new();
+
+    for i in 0..100 {
+        prod.push((i as f32 * 0.1).sin() * 0.7).unwrap();
+    }
+
+    let mut out = Vec::new();
+    let mut xruns = 0;
+    // Drain all 100 samples + 100 underrun samples
+    for _ in 0..200 {
+        let (s, started) = smoother.next_sample(&mut cons);
+        if started {
+            xruns += 1;
+        }
+        out.push(s);
+    }
+    assert_eq!(xruns, 1, "Contiguous underrun should count as 1 xrun event");
+    assert!(out[199].abs() < 1e-4, "Underrun must decay smoothly to 0.0");
+
+    // Push resumed signal and verify smooth fade-in
+    for i in 0..100 {
+        prod.push(0.6 * ((i as f32) * 0.05).cos()).unwrap();
+    }
+    for _ in 0..100 {
+        let (s, _) = smoother.next_sample(&mut cons);
+        out.push(s);
+    }
+    // No abrupt jump > 0.12 at underrun or recovery boundaries
+    for w in out.windows(2) {
+        assert!(
+            (w[1] - w[0]).abs() < 0.12,
+            "Abrupt step discontinuity detected: {} -> {}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+#[test]
+fn test_engine_20x_rapid_sequential_model_switching_and_error_recovery() {
+    let opts = AudioEngineOptions {
+        audio_config: AudioConfig {
+            conversion_enabled: true,
+            ..AudioConfig::default()
+        },
+        start_audio_io: false, // Deterministic headless engine stress test
+        ..AudioEngineOptions::default()
+    };
+
+    let mut engine = AudioEngine::start(opts).expect("engine start");
+    let live_models = Arc::new(AtomicUsize::new(0));
+    let max_live = Arc::new(AtomicUsize::new(0));
+
+    // Perform 20 sequential model switches; verify old model ALWAYS drops BEFORE new model constructs!
+    for i in 0..20usize {
+        let lc = Arc::clone(&live_models);
+        let ml = Arc::clone(&max_live);
+        engine
+            .switch_model(
+                format!("Voice-{i}"),
+                Box::new(move || {
+                    Ok(Box::new(MockBeatriceConverter::tracked(
+                        300.0 + i as f32 * 10.0,
+                        lc,
+                        ml,
+                    )))
+                }),
+            )
+            .expect("switch_model");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while engine.status() != EngineStatus::Converting {
+            assert!(
+                Instant::now() < deadline,
+                "Switch {i} timed out; status={:?}",
+                engine.status()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    assert_eq!(
+        max_live.load(Ordering::SeqCst),
+        1,
+        "At most 1 model may exist in RAM simultaneously during switching!"
+    );
+
+    // Inject a failing model load -> must safely report EngineStatus::Error and drop old model
+    engine
+        .switch_model(
+            "CorruptVoice",
+            Box::new(|| Err(NextVCError::InvalidModel("corrupt weights".into()))),
+        )
+        .expect("switch corrupt");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if matches!(engine.status(), EngineStatus::Error { .. }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Error state not reported");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(live_models.load(Ordering::SeqCst), 0);
+
+    // Recover from error cleanly with a valid model
+    let lc = Arc::clone(&live_models);
+    let ml = Arc::clone(&max_live);
+    engine
+        .switch_model(
+            "RecoveredVoice",
+            Box::new(move || Ok(Box::new(MockBeatriceConverter::tracked(440.0, lc, ml)))),
+        )
+        .expect("recover");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while engine.status() != EngineStatus::Converting {
+        assert!(Instant::now() < deadline, "Recovery timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    engine.shutdown();
+    assert_eq!(live_models.load(Ordering::SeqCst), 0, "Model must be dropped on shutdown");
+}
+
+#[test]
+fn test_live_pipewire_device_enumeration_and_engine_lifecycle() {
+    let (inputs, outputs, backend) = AudioEngine::list_devices();
+    println!(
+        "Detected backend: {:?}, inputs: {}, outputs: {}",
+        backend,
+        inputs.len(),
+        outputs.len()
+    );
+    assert_eq!(
+        backend,
+        AudioBackendType::PulseAudio,
+        "Expected PipeWire/PulseAudio backend on host"
+    );
+    // Verify no monitor sources or NextVC virtual nodes leak into physical mic list
+    for dev in &inputs {
+        assert!(
+            !dev.id.contains(".monitor") && !dev.id.to_ascii_lowercase().contains("nextvc"),
+            "Unexpected virtual/monitor input device: {:?}",
+            dev
+        );
+    }
+    assert!(!inputs.is_empty(), "Expected at least one host input device");
+    assert!(!outputs.is_empty(), "Expected at least one host output device");
+
+    // Start live AudioEngine capturing from default host mic (no virtual mic sink yet -> gracefully handles None)
+    let mut engine = AudioEngine::start(AudioEngineOptions {
+        audio_config: AudioConfig {
+            conversion_enabled: false, // Clean bypass
+            monitor_enabled: false,
+            ..AudioConfig::default()
+        },
+        virtual_mic_sink: None,
+        start_audio_io: true,
+        ..AudioEngineOptions::default()
+    })
+    .expect("live engine start");
+
+    // Run live for 250 ms and verify telemetry updates cleanly with zero panic
+    std::thread::sleep(Duration::from_millis(250));
+    let m = engine.metrics();
+    assert_eq!(engine.active_io_backend(), Some(AudioBackendType::PulseAudio));
+    assert!(m.input_peak_db >= -96.0 && m.input_peak_db <= 0.0);
+    assert!(m.output_peak_db >= -96.0 && m.output_peak_db <= 0.0);
+
+    // Clean teardown
+    engine.shutdown();
+}
+
+#[test]
+fn test_mid_stream_bypass_toggle_and_arbitrary_input_rates() {
+    // 1. Mid-stream Conversion <-> Bypass <-> Conversion toggle must be click-free
+    let mut cfg = AudioConfig::default();
+    cfg.noise_suppression = false;
+    cfg.noise_gate_enabled = false;
+    cfg.conversion_enabled = true;
+
+    let mut offline = OfflineAudioPipeline::new(
+        48_000,
+        48_000,
+        cfg.clone(),
+        ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(330.0))),
+    )
+    .expect("offline init");
+
+    let input = generate_sine(330.0, 48_000, 48_000, 0.4);
+    let mut out = Vec::with_capacity(48_000);
+    for (idx, chunk) in input.chunks(480).enumerate() {
+        if idx == 30 {
+            cfg.conversion_enabled = false;
+            offline.update_audio_config(cfg.clone()).unwrap();
+        } else if idx == 60 {
+            cfg.conversion_enabled = true;
+            offline.update_audio_config(cfg.clone()).unwrap();
+        }
+        offline.process_chunk(chunk, &mut out).unwrap();
+    }
+    assert!(out.iter().all(|s| s.is_finite()));
+    let d2_toggle = max_second_derivative(&out[4800..out.len() - 480]);
+    assert!(
+        d2_toggle < 0.08,
+        "Click detected during Conversion <-> Bypass toggle: max d2 = {d2_toggle}"
+    );
+
+    // 2. Arbitrary input device rates (44.1 kHz and 96 kHz) -> 48 kHz output
+    cfg.conversion_enabled = true;
+    for &in_sr in &[44_100_u32, 96_000_u32] {
+        let sig = generate_sine(260.0, in_sr, in_sr as usize / 2, 0.5);
+        let res = process_buffer_for_qa(
+            &sig,
+            in_sr,
+            48_000,
+            &cfg,
+            &ConversionParams::default(),
+            Some(Box::new(MockBeatriceConverter::new(440.0))),
+        )
+        .expect("arbitrary sr qa");
+        assert_eq!(res.non_finite_count, 0);
+        assert!(res.peak_abs > 0.2 && res.peak_abs <= LIMITER_CEILING_LINEAR + 1e-5);
+        assert!(res.hops_executed >= 45, "sr={in_sr}: hops={}", res.hops_executed);
+    }
+}
+
+struct TempNullSinkGuard {
+    module_id: String,
+    sink_name: String,
+}
+
+impl TempNullSinkGuard {
+    fn create(sink_name: &str) -> Option<Self> {
+        let out = std::process::Command::new("pactl")
+            .args([
+                "load-module",
+                "module-null-sink",
+                &format!("sink_name={sink_name}"),
+                "rate=48000",
+                "channels=2",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let module_id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if module_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            module_id,
+            sink_name: sink_name.to_string(),
+        })
+    }
+}
+
+impl Drop for TempNullSinkGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("pactl")
+            .args(["unload-module", &self.module_id])
+            .output();
+    }
+}
+
+#[test]
+fn test_live_pipewire_virtual_mic_stream_stays_alive_across_model_switch() {
+    let Some(sink) = TempNullSinkGuard::create("nextvc_audio_test_sink") else {
+        // Skip only if pactl unavailable in sandboxed environment
+        return;
+    };
+    std::thread::sleep(Duration::from_millis(100));
+
+    let mut engine = AudioEngine::start(AudioEngineOptions {
+        audio_config: AudioConfig {
+            conversion_enabled: true,
+            monitor_enabled: false,
+            // Pure-Rust RNNoise (`nnnoiseless`) runs well below 1 ms in --release,
+            // while unoptimized -O0 debug builds exceed 10 ms/frame.
+            noise_suppression: !cfg!(debug_assertions),
+            ..AudioConfig::default()
+        },
+        virtual_mic_sink: Some(sink.sink_name.clone()),
+        virtual_mic_display_name: "NextVC Test Sink".into(),
+        start_audio_io: true,
+        ..AudioEngineOptions::default()
+    })
+    .expect("engine start with live sink");
+
+    // Wait for virtual mic playback stream to connect and USB mic to wake from SUSPENDED
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !engine.metrics().virtual_mic_active {
+        assert!(Instant::now() < deadline, "Virtual mic playback stream did not activate");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    let xruns_after_warmup = engine.metrics().xruns;
+
+    // Perform live model switches while streaming and verify virtual mic stays continuously alive!
+    for i in 0..3usize {
+        engine
+            .switch_model(
+                format!("LiveVoice-{i}"),
+                Box::new(move || {
+                    std::thread::sleep(Duration::from_millis(30));
+                    Ok(Box::new(MockBeatriceConverter::new(400.0 + i as f32 * 50.0)))
+                }),
+            )
+            .expect("live switch");
+
+        let sw_deadline = Instant::now() + Duration::from_secs(2);
+        while engine.status() != EngineStatus::Converting {
+            assert!(
+                engine.metrics().virtual_mic_active,
+                "Virtual mic stream dropped during model switch {i}!"
+            );
+            assert!(Instant::now() < sw_deadline, "Live model switch {i} timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(engine.metrics().virtual_mic_active);
+    }
+
+    let final_m = engine.metrics();
+    let steady_xruns = final_m.xruns.saturating_sub(xruns_after_warmup);
+    println!(
+        "Live PipeWire metrics: backend={:?}, latency={:.1}ms, inference={:.3}ms, steady_xruns={} (warmup={}), vmic_active={}",
+        engine.active_io_backend(),
+        final_m.latency_ms,
+        final_m.inference_ms,
+        steady_xruns,
+        xruns_after_warmup,
+        final_m.virtual_mic_active
+    );
+    assert!(final_m.virtual_mic_active);
+    assert_eq!(steady_xruns, 0, "Expected 0 steady-state xruns across live streaming + 3 model switches");
+
+    engine.shutdown();
+    drop(sink);
+}
+
+#[test]
+fn test_default_device_resolution_prevents_nextvc_self_loop() {
+    let resolved_in = resolve_physical_input_device(None);
+    if let Some(ref id) = resolved_in {
+        assert!(
+            !id.to_ascii_lowercase().contains("nextvcvirtual"),
+            "Default input must never resolve to NextVCVirtualMic: {id}"
+        );
+    }
+    let redirected_in = resolve_physical_input_device(Some("NextVCVirtualMic"));
+    if let Some(ref id) = redirected_in {
+        assert!(
+            !id.to_ascii_lowercase().contains("nextvcvirtual"),
+            "NextVCVirtualMic input must redirect away from self-loop: {id}"
+        );
+    }
+
+    let resolved_out = resolve_physical_output_device(None);
+    if let Some(ref id) = resolved_out {
+        assert!(
+            !id.to_ascii_lowercase().contains("nextvcvirtual"),
+            "Default monitor output must never resolve to NextVCVirtualSink: {id}"
+        );
+    }
+    let redirected_out = resolve_physical_output_device(Some("NextVCVirtualSink"));
+    if let Some(ref id) = redirected_out {
+        assert!(
+            !id.to_ascii_lowercase().contains("nextvcvirtual"),
+            "NextVCVirtualSink monitor must redirect away from self-loop: {id}"
+        );
+    }
+
+    // Explicitly requested non-NextVC test source must be preserved verbatim
+    assert_eq!(
+        resolve_physical_input_device(Some("QATestMicSource")).as_deref(),
+        Some("QATestMicSource")
+    );
+}
+
+#[test]
+fn test_preset_switch_to_quality_resets_resamplers_cleanly() {
+    let mut cfg = AudioConfig::default();
+    cfg.noise_suppression = false;
+    cfg.noise_gate_enabled = false;
+    cfg.conversion_enabled = true;
+    cfg.buffer_preset = PerformancePreset::Balanced;
+
+    let mut offline = OfflineAudioPipeline::new(
+        48_000,
+        48_000,
+        cfg.clone(),
+        ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(440.0))),
+    )
+    .expect("offline init");
+
+    let input = generate_sine(220.0, 48_000, 48_000, 0.5);
+    let mut out = Vec::with_capacity(48_000);
+    for (idx, chunk) in input.chunks(480).enumerate() {
+        if idx == 30 {
+            cfg.buffer_preset = PerformancePreset::Quality;
+            offline.update_audio_config(cfg.clone()).unwrap();
+        } else if idx == 65 {
+            cfg.buffer_preset = PerformancePreset::Eco;
+            offline.update_audio_config(cfg.clone()).unwrap();
+        }
+        offline.process_chunk(chunk, &mut out).unwrap();
+    }
+    assert!(out.iter().all(|s| s.is_finite()));
+    let peak = out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    assert!(peak > 0.2 && peak <= LIMITER_CEILING_LINEAR + 1e-5);
+}
+
+struct TempRemapSourceGuard {
+    module_id: String,
+    source_name: String,
+}
+
+impl TempRemapSourceGuard {
+    fn create(master: &str, source_name: &str) -> Option<Self> {
+        let out = std::process::Command::new("pactl")
+            .args([
+                "load-module",
+                "module-remap-source",
+                &format!("master={master}"),
+                &format!("source_name={source_name}"),
+                "rate=48000",
+                "channels=1",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let module_id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if module_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            module_id,
+            source_name: source_name.to_string(),
+        })
+    }
+}
+
+impl Drop for TempRemapSourceGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("pactl")
+            .args(["unload-module", &self.module_id])
+            .output();
+    }
+}
+
+#[test]
+fn test_live_pipewire_end_to_end_speech_conversion_with_monitor_and_quality_preset() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let Some(in_sink) = TempNullSinkGuard::create("ow_e2e_in_sink") else {
+        return;
+    };
+    let Some(in_src) = TempRemapSourceGuard::create("ow_e2e_in_sink.monitor", "ow_e2e_in_src")
+    else {
+        return;
+    };
+    let Some(vm_sink) = TempNullSinkGuard::create("ow_e2e_vm_sink") else {
+        return;
+    };
+    let Some(vm_src) = TempRemapSourceGuard::create("ow_e2e_vm_sink.monitor", "ow_e2e_vm_src")
+    else {
+        return;
+    };
+    let Some(mon_sink) = TempNullSinkGuard::create("ow_e2e_mon_sink") else {
+        return;
+    };
+    std::thread::sleep(Duration::from_millis(120));
+
+    let mut engine = AudioEngine::start(AudioEngineOptions {
+        audio_config: AudioConfig {
+            input_device: Some(in_src.source_name.clone()),
+            monitor_device: Some(mon_sink.sink_name.clone()),
+            monitor_enabled: true,
+            conversion_enabled: true,
+            noise_suppression: !cfg!(debug_assertions),
+            noise_gate_enabled: true,
+            noise_gate_threshold_db: -55.0,
+            buffer_preset: PerformancePreset::Quality,
+            ..AudioConfig::default()
+        },
+        virtual_mic_sink: Some(vm_sink.sink_name.clone()),
+        virtual_mic_display_name: "NextVC E2E Test Mic".into(),
+        start_audio_io: true,
+        ..AudioEngineOptions::default()
+    })
+    .expect("e2e engine start");
+
+    // Load converter (tests immediate startup switch without stalled-mic deadlock too!)
+    engine
+        .switch_model(
+            "E2E-Voice",
+            Box::new(|| Ok(Box::new(MockBeatriceConverter::new(660.0)))),
+        )
+        .expect("switch_model");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while engine.status() != EngineStatus::Converting || !engine.metrics().virtual_mic_active {
+        assert!(
+            Instant::now() < deadline,
+            "E2E engine did not become Converting + vmic_active; status={:?}, metrics={:?}",
+            engine.status(),
+            engine.metrics()
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    // Prepare 1.0 s of 48 kHz mono float32 input (real speech fixture if available, else 220 Hz tone)
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../qa/fixtures/male_speech_48k.wav");
+    let mut pcm_in: Vec<f32> = if let Ok(mut reader) = hound::WavReader::open(&fixture_path) {
+        let spec = reader.spec();
+        match spec.sample_format {
+            hound::SampleFormat::Int => reader
+                .samples::<i16>()
+                .take(48_000)
+                .filter_map(|s| s.ok())
+                .map(|s| s as f32 / 32768.0)
+                .collect(),
+            hound::SampleFormat::Float => reader
+                .samples::<f32>()
+                .take(48_000)
+                .filter_map(|s| s.ok())
+                .collect(),
+        }
+    } else {
+        generate_sine(220.0, 48_000, 48_000, 0.5)
+    };
+    if pcm_in.len() < 48_000 {
+        pcm_in.resize(48_000, 0.0);
+    }
+
+    // Start recording from virtual mic output via `pacat --record --raw` -> File
+    let rec_path = std::env::temp_dir().join("ow_e2e_captured.raw");
+    let _ = std::fs::remove_file(&rec_path);
+    let rec_file = std::fs::File::create(&rec_path).expect("create rec_path");
+    let mut recorder = match Command::new("pacat")
+        .args([
+            "--record",
+            "--raw",
+            "--latency-msec=20",
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "-d",
+            &vm_src.source_name,
+        ])
+        .stdout(Stdio::from(rec_file))
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            engine.shutdown();
+            return;
+        }
+    };
+
+    // Feed input audio into `ow_e2e_in_sink` via `pacat`
+    let mut player = match Command::new("pacat")
+        .args([
+            "--playback",
+            "--raw",
+            "--latency-msec=20",
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "-d",
+            &in_sink.sink_name,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = recorder.kill();
+            let _ = recorder.wait();
+            engine.shutdown();
+            return;
+        }
+    };
+
+    if let Some(mut stdin) = player.stdin.take() {
+        let mut bytes = Vec::with_capacity(pcm_in.len() * 4);
+        for s in &pcm_in {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let _ = stdin.write_all(&bytes);
+    }
+    let _ = player.wait();
+    std::thread::sleep(Duration::from_millis(150));
+
+    let _ = recorder.kill();
+    let _ = recorder.wait();
+
+    let metrics = engine.metrics();
+    engine.shutdown();
+
+    let captured_bytes = std::fs::read(&rec_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&rec_path);
+
+    let captured: Vec<f32> = captured_bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+
+    assert!(
+        captured.len() > 24_000,
+        "Expected >0.5s of captured virtual mic audio, got {} samples",
+        captured.len()
+    );
+    assert!(captured.iter().all(|s| s.is_finite()), "Non-finite samples in live output");
+
+    let peak = captured.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    let rms = (captured.iter().map(|s| s * s).sum::<f32>() / captured.len() as f32).sqrt();
+    println!(
+        "Live E2E PipeWire Quality+Monitor: captured={} samples, peak={:.4} ({:.1} dBFS), rms={:.4}, latency={:.1}ms, xruns={}",
+        captured.len(),
+        peak,
+        linear_to_db(peak),
+        rms,
+        metrics.latency_ms,
+        metrics.xruns
+    );
+    assert!(
+        peak > 0.05 && peak <= LIMITER_CEILING_LINEAR + 1e-4,
+        "Expected strong audible converted output in virtual mic, got peak={peak}"
+    );
+    assert!(rms > 0.01, "Expected non-silent RMS on virtual mic, got rms={rms}");
+
+    drop(mon_sink);
+    drop(vm_src);
+    drop(vm_sink);
+    drop(in_src);
+    drop(in_sink);
+}
+
+fn measure_rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
+}
+
+#[test]
+fn test_high_pass_filter_strips_rumble_and_preserves_voice() {
+    let mut hpf = HighPassFilter::new(48_000, HighPassFilter::DEFAULT_CUTOFF_HZ);
+
+    // 30 Hz sub-bass rumble -> strongly attenuated (~ -17 dB for 2nd-order Butterworth @ 80 Hz)
+    let mut rumble = generate_sine(30.0, 48_000, 48_000, 0.5);
+    let in_rms = measure_rms(&rumble[16_000..]);
+    hpf.process_in_place(&mut rumble);
+    let out_rms = measure_rms(&rumble[16_000..]);
+    let atten_db = 20.0 * (out_rms / in_rms).log10();
+    assert!(
+        atten_db < -15.0,
+        "Expected 30 Hz rumble attenuation < -15 dB, got {atten_db:.2} dB"
+    );
+
+    // 60 Hz AC hum -> clearly attenuated (~ -6 dB)
+    hpf.reset();
+    let mut hum = generate_sine(60.0, 48_000, 48_000, 0.5);
+    let hum_in = measure_rms(&hum[16_000..]);
+    hpf.process_in_place(&mut hum);
+    let hum_db = 20.0 * (measure_rms(&hum[16_000..]) / hum_in).log10();
+    assert!(
+        hum_db < -4.0,
+        "Expected 60 Hz AC hum attenuation < -4 dB, got {hum_db:.2} dB"
+    );
+
+    // 300 Hz & 2 kHz speech -> passed transparently (> -0.3 dB)
+    for &freq in &[300.0_f32, 2000.0_f32] {
+        hpf.reset();
+        let mut tone = generate_sine(freq, 48_000, 24_000, 0.5);
+        let t_in = measure_rms(&tone[8_000..]);
+        hpf.process_in_place(&mut tone);
+        let gain_db = 20.0 * (measure_rms(&tone[8_000..]) / t_in).log10();
+        assert!(
+            gain_db > -0.3 && gain_db < 0.2,
+            "Expected {freq} Hz speech transparent pass-through, got {gain_db:.2} dB"
+        );
+    }
+}
+
+#[test]
+fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
+    let mut agc = VocalAutoLeveler::new(48_000);
+
+    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts up to max +9 dB
+    let quiet_amp = db_to_linear(-30.0) * std::f32::consts::SQRT_2;
+    let quiet_speech = generate_sine(300.0, 48_000, 96_000, quiet_amp);
+    let mut leveled = quiet_speech.clone();
+    for chunk in leveled.chunks_mut(480) {
+        agc.process_in_place(chunk, true);
+    }
+    let gain_after_quiet_db = 20.0 * agc.current_gain().log10();
+    assert!(
+        gain_after_quiet_db > 5.0 && gain_after_quiet_db <= 9.05,
+        "Expected gentle boost in (5, 9] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
+    );
+
+    // 2. Gate closes -> gain MUST stay strictly frozen during quiet room noise (zero noise pumping!)
+    let frozen_gain = agc.current_gain();
+    let mut room_noise = generate_sine(150.0, 48_000, 48_000, db_to_linear(-45.0));
+    for chunk in room_noise.chunks_mut(480) {
+        agc.process_in_place(chunk, false);
+        assert_eq!(
+            agc.current_gain(),
+            frozen_gain,
+            "VocalAutoLeveler MUST stay strictly frozen when gate_open == false!"
+        );
+    }
+
+    // 3. Hot close-mic speech (-6 dBFS RMS) with gate_open = true -> gently cuts toward -6 dB
+    let loud_amp = db_to_linear(-6.0) * std::f32::consts::SQRT_2;
+    let mut loud_speech = generate_sine(300.0, 48_000, 96_000, loud_amp);
+    for chunk in loud_speech.chunks_mut(480) {
+        agc.process_in_place(chunk, true);
+    }
+    let gain_after_loud_db = 20.0 * agc.current_gain().log10();
+    assert!(
+        gain_after_loud_db < -3.0 && gain_after_loud_db >= -6.05,
+        "Expected gentle cut in [-6, -3) dB for hot speech, got {gain_after_loud_db:.2} dB"
+    );
+}
+
+#[test]
+fn test_post_vocoder_polish_eq_and_latency_safe_dehiss() {
+    let mut polish = PostVocoderPolish::new(48_000);
+
+    // 1. Verify studio vocal clarity EQ frequency response (active speech, gate open)
+    let measure_eq_db = |freq: f32| -> f32 {
+        let mut p = PostVocoderPolish::new(48_000);
+        let mut sig = generate_sine(freq, 48_000, 24_000, 0.3);
+        let in_rms = measure_rms(&sig[8_000..]);
+        p.process_in_place(&mut sig, true, false);
+        20.0 * (measure_rms(&sig[8_000..]) / in_rms).log10()
+    };
+
+    let db_240 = measure_eq_db(240.0);
+    let db_3200 = measure_eq_db(3_200.0);
+    let db_18000 = measure_eq_db(18_000.0);
+    assert!(
+        (-1.6..=-0.8).contains(&db_240),
+        "Expected subtle -1.2 dB low-mid cleanup at 240 Hz, got {db_240:.2} dB"
+    );
+    assert!(
+        (1.1..=1.9).contains(&db_3200),
+        "Expected subtle +1.5 dB presence bell at 3.2 kHz, got {db_3200:.2} dB"
+    );
+    assert!(
+        db_18000 < -8.0,
+        "Expected 11.2 kHz anti-imaging LPF to attenuate 18 kHz fizz < -8 dB, got {db_18000:.2} dB"
+    );
+
+    // 2. Active speech -> expander gain stays strictly unity (1.0)
+    let mut active = generate_sine(400.0, 48_000, 4800, 0.2);
+    polish.process_in_place(&mut active, true, false);
+    assert!((polish.current_expander_gain() - 1.0).abs() < 1e-4);
+
+    // 3. First 50 ms after gate closes (protecting Beatrice vocoder consonant tail!) -> stays open!
+    let mut tail = generate_sine(4000.0, 48_000, 2400, db_to_linear(-50.0));
+    polish.process_in_place(&mut tail, false, false);
+    assert!(
+        polish.current_expander_gain() > 0.99,
+        "Consonant tail (<70 ms) must not be chopped, got gain {}",
+        polish.current_expander_gain()
+    );
+
+    // 4. Sustained silence (>250 ms) on -50 dBFS residual vocoder hiss -> strongly attenuated!
+    let mut hiss = generate_sine(5000.0, 48_000, 14_400, db_to_linear(-50.0));
+    let hiss_in_rms = measure_rms(&hiss[9600..]);
+    polish.process_in_place(&mut hiss, false, true);
+    let hiss_out_rms = measure_rms(&hiss[9600..]);
+    let hiss_atten_db = 20.0 * (hiss_out_rms / hiss_in_rms).log10();
+    assert!(
+        hiss_atten_db < -18.0,
+        "Expected residual vocoder hiss attenuation < -18 dB in silence, got {hiss_atten_db:.2} dB"
+    );
+}
+
+
+
+

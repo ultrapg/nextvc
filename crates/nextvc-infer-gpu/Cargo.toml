@@ -1,0 +1,14 @@
+[package]
+name = "nextvc-infer-gpu"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Cross-vendor GPU (Vulkan/wgpu) streaming Beatrice v2 voice conversion backend for NextVC"
+
+[dependencies]
+nextvc-core = { path = "../nextvc-core" }
+nextvc-infer-cpu = { path = "../nextvc-infer-cpu" }
+wgpu = { version = "24", default-features = false, features = ["wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+half = "2"

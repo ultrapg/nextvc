@@ -1,0 +1,16 @@
+[package]
+name = "nextvc-infer-cpu"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Clean-room native Rust Beatrice v2 model loader and AVX2+FMA+F16C / scalar streaming CPU inference engine for NextVC"
+
+[dependencies]
+nextvc-core = { path = "../nextvc-core" }
+realfft = "3.4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

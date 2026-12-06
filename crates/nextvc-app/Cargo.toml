@@ -1,0 +1,18 @@
+[package]
+name = "nextvc-app"
+version = "0.2.0"
+edition = "2021"
+description = "NextVC standalone real-time AI voice changer desktop application and CLI"
+
+[[bin]]
+name = "nextvc"
+path = "src/main.rs"
+
+[dependencies]
+crossbeam-channel = "0.5"
+nextvc-audio = { path = "../nextvc-audio" }
+nextvc-core = { path = "../nextvc-core" }
+nextvc-infer-cpu = { path = "../nextvc-infer-cpu" }
+nextvc-infer-gpu = { path = "../nextvc-infer-gpu" }
+nextvc-linux = { path = "../nextvc-linux" }
+nextvc-ui = { path = "../nextvc-ui" }

@@ -1,0 +1,19 @@
+[package]
+name = "nextvc-audio"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Lock-free real-time audio engine and DSP pipeline for NextVC"
+
+[dependencies]
+nextvc-core = { path = "../nextvc-core" }
+cpal = "0.15"
+libpulse-binding = "2.28"
+rtrb = "0.3"
+rubato = "0.15"
+nnnoiseless = "0.5"
+crossbeam-channel = "0.5"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+hound = "3.5"

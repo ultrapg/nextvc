@@ -1,0 +1,17 @@
+[model]
+version = "2.0.0-rc.0"
+name = "Claire"
+description = """
+Clear, bright English female voice with crisp articulation (derived from LibriTTS-R speaker #170).
+"""
+
+[voice.0]
+name = "Claire"
+description = """
+Clear, bright English female voice with crisp articulation (derived from LibriTTS-R speaker #170).
+"""
+average_pitch = 60.0
+
+[voice.0.portrait]
+path = ""
+description = ""

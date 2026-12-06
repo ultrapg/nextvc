@@ -1,0 +1,13 @@
+[package]
+name = "nextvc-linux"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Linux PipeWire/PulseAudio virtual microphone, DBus system tray, and signal lifecycle integration for NextVC"
+
+[dependencies]
+nextvc-core = { path = "../nextvc-core" }
+libc = "0.2"
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+signal-hook = "0.3"

@@ -1,0 +1,23 @@
+[package]
+name = "nextvc-qa"
+version = "0.2.0"
+edition = "2021"
+description = "Objective audio quality, pitch, spectral, parity, and Linux resource QA suite for NextVC"
+
+[features]
+default = []
+full-eval = ["dep:nextvc-infer-cpu", "dep:nextvc-infer-gpu", "dep:nextvc-audio"]
+
+[dependencies]
+nextvc-core = { path = "../nextvc-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+nextvc-infer-cpu = { path = "../nextvc-infer-cpu", optional = true }
+nextvc-infer-gpu = { path = "../nextvc-infer-gpu", optional = true }
+nextvc-audio = { path = "../nextvc-audio", optional = true }
+
+[[bin]]
+name = "qa-eval-matrix"
+path = "src/bin/qa_eval_matrix.rs"
+required-features = ["full-eval"]

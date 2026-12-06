@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "architecture": "Beatrice v2 (2.0.0-rc.0)",
+  "sample_rate_in": 16000,
+  "sample_rate_out": 24000,
+  "hop_length_in": 160,
+  "hop_length_out": 240,
+  "shared_base_weights": {
+    "phone_extractor.bin": {
+      "bytes": 7244608,
+      "sha256": "435959e3cbadad76b592cdc69eeeb1265ade024258520306fea18f205c0f8d6f",
+      "path": "shared/phone_extractor.bin"
+    },
+    "pitch_estimator.bin": {
+      "bytes": 3499136,
+      "sha256": "a99cba14478c6e8a8a727191316f0df5ff1951f968316d5e464356aa5b1708f1",
+      "path": "shared/pitch_estimator.bin"
+    },
+    "waveform_generator.bin": {
+      "bytes": 7921664,
+      "sha256": "d38a849d4e191edf4567806002babbfd546ed2f58db6475af395f2dc19d863aa",
+      "path": "shared/waveform_generator.bin"
+    },
+    "embedding_setter.bin": {
+      "bytes": 264192,
+      "sha256": "7d2b841a13813590873959af57f256812354354bea5d63818df415f93e7efdd7",
+      "path": "shared/embedding_setter.bin"
+    }
+  },
+  "voices": [
+    {
+      "id": "claire",
+      "name": "Claire",
+      "gender": "Female",
+      "description": "Clear, bright English female voice with crisp articulation (derived from LibriTTS-R speaker #170).",
+      "author": "Project Beatrice (trained on LibriTTS-R)",
+      "license": "MIT AND CC-BY-4.0",
+      "average_pitch_midi": 60.0,
+      "average_pitch_hz": 261.63,
+      "source_checkpoint": "fierce-cats/beatrice-trainer/assets/pretrained/151_checkpoint_libritts_r_200_02750000.pt.gz",
+      "source_speaker_index": 170,
+      "dir": "claire",
+      "toml": "beatrice_paraphernalia_claire.toml",
+      "toml_sha256": "67bd7c01e39113d964983ad58d169aee5934d28a4083cdc7c2b770c126a64611",
+      "speaker_embeddings": {
+        "file": "speaker_embeddings.bin",
+        "bytes": 234496,
+        "sha256": "43ebb56c4901a0261c741b10e3329dce4375570206a82e578ed489d564c3209a"
+      }
+    },
+    {
+      "id": "elena",
+      "name": "Elena",
+      "gender": "Female",
+      "description": "Warm, smooth English female mezzo voice (derived from LibriTTS-R speaker #5).",
+      "author": "Project Beatrice (trained on LibriTTS-R)",
+      "license": "MIT AND CC-BY-4.0",
+      "average_pitch_midi": 58.0,
+      "average_pitch_hz": 233.08,
+      "source_checkpoint": "fierce-cats/beatrice-trainer/assets/pretrained/151_checkpoint_libritts_r_200_02750000.pt.gz",
+      "source_speaker_index": 5,
+      "dir": "elena",
+      "toml": "beatrice_paraphernalia_elena.toml",
+      "toml_sha256": "7faa44650daef9c9a43fc3a75492469b9af53a4a9c0c8af4d3519f7002f5dd0f",
+      "speaker_embeddings": {
+        "file": "speaker_embeddings.bin",
+        "bytes": 234496,
+        "sha256": "33776e53eb320ef1508ec1ed12c431fbee36a8b0211b8d64a4a953392407db8a"
+      }
+    },
+    {
+      "id": "marcus",
+      "name": "Marcus",
+      "gender": "Male",
+      "description": "Deep, resonant English male baritone voice (derived from LibriTTS-R speaker #30).",
+      "author": "Project Beatrice (trained on LibriTTS-R)",
+      "license": "MIT AND CC-BY-4.0",
+      "average_pitch_midi": 45.0,
+      "average_pitch_hz": 110.0,
+      "source_checkpoint": "fierce-cats/beatrice-trainer/assets/pretrained/151_checkpoint_libritts_r_200_02750000.pt.gz",
+      "source_speaker_index": 30,
+      "dir": "marcus",
+      "toml": "beatrice_paraphernalia_marcus.toml",
+      "toml_sha256": "c67c60415e35277fdd2ab35f2f348c75d3fdef60e77291793c20a32603ad1f86",
+      "speaker_embeddings": {
+        "file": "speaker_embeddings.bin",
+        "bytes": 234496,
+        "sha256": "08bc90ef36176be7cefae60ad95b2833352020b474dde8f3b91194ce9cfe5f51"
+      }
+    },
+    {
+      "id": "liam",
+      "name": "Liam",
+      "gender": "Male",
+      "description": "Crisp, clear English male tenor voice (derived from LibriTTS-R speaker #160).",
+      "author": "Project Beatrice (trained on LibriTTS-R)",
+      "license": "MIT AND CC-BY-4.0",
+      "average_pitch_midi": 50.0,
+      "average_pitch_hz": 146.83,
+      "source_checkpoint": "fierce-cats/beatrice-trainer/assets/pretrained/151_checkpoint_libritts_r_200_02750000.pt.gz",
+      "source_speaker_index": 160,
+      "dir": "liam",
+      "toml": "beatrice_paraphernalia_liam.toml",
+      "toml_sha256": "117ebca68292472b3bb73c9c7a5c90205c2469f0f760ef56907cae58b727b5b9",
+      "speaker_embeddings": {
+        "file": "speaker_embeddings.bin",
+        "bytes": 234496,
+        "sha256": "4a6a98974d0c3d611388db23a55079004822f01457d8e71c9e68a7e00cb87977"
+      }
+    }
+  ]
+}

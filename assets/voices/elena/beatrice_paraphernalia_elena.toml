@@ -1,0 +1,17 @@
+[model]
+version = "2.0.0-rc.0"
+name = "Elena"
+description = """
+Warm, smooth English female mezzo voice (derived from LibriTTS-R speaker #5).
+"""
+
+[voice.0]
+name = "Elena"
+description = """
+Warm, smooth English female mezzo voice (derived from LibriTTS-R speaker #5).
+"""
+average_pitch = 58.0
+
+[voice.0.portrait]
+path = ""
+description = ""

@@ -1,0 +1,794 @@
+{
+  "edge_plosives_claire": {
+    "algorithmic_latency_ms": 40.270835876464844,
+    "avg_inference_ms": 0.0019802863243967295,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 1.0180684328079224,
+      "hop_size": 480,
+      "max_first_diff": 0.00439453125,
+      "max_second_diff": 0.002105712890625,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.04500000178813934,
+      "clipped_samples": 0,
+      "crest_factor_db": 20.920448303222656,
+      "dc_offset": 0.0001567866129335016,
+      "duration_secs": 3.99,
+      "nan_or_inf_count": 0,
+      "num_samples": 191520,
+      "peak_dbfs": -25.735858917236328,
+      "peak_linear": 0.051666259765625,
+      "rms_dbfs": -46.656307220458984,
+      "rms_linear": 0.004647127352654934,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 398,
+    "init_ms": 100.082667,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/edge_plosives_claire.wav",
+    "pitch": {
+      "mean_f0_hz": 0.0,
+      "median_f0_hz": 0.0,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 0.0,
+      "p90_f0_hz": 0.0,
+      "total_frames": 396,
+      "voiced_frames": 0,
+      "voiced_ratio": 0.0
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.00022525385429617018,
+      "hnr_db": 6.26863956451416,
+      "spectral_centroid_hz": 883.4126586914062
+    }
+  },
+  "edge_silence_claire": {
+    "algorithmic_latency_ms": 40.270835876464844,
+    "avg_inference_ms": 0.0014493173221126199,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 1.4165982007980347,
+      "hop_size": 480,
+      "max_first_diff": 0.0006103515625,
+      "max_second_diff": 0.0003662109375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.0,
+      "clipped_samples": 0,
+      "crest_factor_db": 29.095359802246094,
+      "dc_offset": -1.6841075876072864e-6,
+      "duration_secs": 3.99,
+      "nan_or_inf_count": 0,
+      "num_samples": 191520,
+      "peak_dbfs": -45.34953308105469,
+      "peak_linear": 0.005401611328125,
+      "rms_dbfs": -74.44489288330078,
+      "rms_linear": 0.00018956388521473855,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 398,
+    "init_ms": 93.02614100000001,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/edge_silence_claire.wav",
+    "pitch": {
+      "mean_f0_hz": 0.0,
+      "median_f0_hz": 0.0,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 0.0,
+      "p90_f0_hz": 0.0,
+      "total_frames": 396,
+      "voiced_frames": 0,
+      "voiced_ratio": 0.0
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.0011425042757764459,
+      "hnr_db": 0.0,
+      "spectral_centroid_hz": 1789.286376953125
+    }
+  },
+  "female_to_claire_p0": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 2.8298873901367188,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.905425488948822,
+      "hop_size": 480,
+      "max_first_diff": 0.0640869140625,
+      "max_second_diff": 0.0628662109375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.47869673371315,
+      "clipped_samples": 0,
+      "crest_factor_db": 18.491037368774414,
+      "dc_offset": -0.00008699772297404706,
+      "duration_secs": 7.98,
+      "nan_or_inf_count": 0,
+      "num_samples": 383040,
+      "peak_dbfs": -11.778034210205078,
+      "peak_linear": 0.2576904296875,
+      "rms_dbfs": -30.269071578979492,
+      "rms_linear": 0.030658181756734848,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 797,
+    "init_ms": 82.929829,
+    "measured_f0_shift_st": 0.000858516083098948,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/female_to_claire_p0.wav",
+    "pitch": {
+      "mean_f0_hz": 226.49688720703125,
+      "median_f0_hz": 222.33290100097656,
+      "octave_jump_rate": 0.003636363660916686,
+      "p10_f0_hz": 199.80455017089844,
+      "p90_f0_hz": 259.5370178222656,
+      "total_frames": 795,
+      "voiced_frames": 299,
+      "voiced_ratio": 0.3761006295681
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.008921273052692413,
+      "hnr_db": 5.591525077819824,
+      "spectral_centroid_hz": 1833.213623046875
+    }
+  },
+  "female_to_liam_m6": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 2.8237037658691406,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9684733152389526,
+      "hop_size": 480,
+      "max_first_diff": 0.07904052734375,
+      "max_second_diff": 0.065032958984375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.5112782120704651,
+      "clipped_samples": 0,
+      "crest_factor_db": 17.99555206298828,
+      "dc_offset": -0.00010282521543558687,
+      "duration_secs": 7.98,
+      "nan_or_inf_count": 0,
+      "num_samples": 383040,
+      "peak_dbfs": -12.203878402709961,
+      "peak_linear": 0.245361328125,
+      "rms_dbfs": -30.199430465698242,
+      "rms_linear": 0.03090498223900795,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 797,
+    "init_ms": 67.716759,
+    "measured_f0_shift_st": -6.037918567657471,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/female_to_liam_m6.wav",
+    "pitch": {
+      "mean_f0_hz": 160.00869750976562,
+      "median_f0_hz": 156.86135864257812,
+      "octave_jump_rate": 0.0035587188322097063,
+      "p10_f0_hz": 140.48939514160156,
+      "p90_f0_hz": 183.1945343017578,
+      "total_frames": 795,
+      "voiced_frames": 303,
+      "voiced_ratio": 0.3811320662498474
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.0341818630695343,
+      "hnr_db": 4.266453742980957,
+      "spectral_centroid_hz": 1430.5235595703125
+    }
+  },
+  "female_to_marcus_m8": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 2.3153607845306396,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9894702434539795,
+      "hop_size": 480,
+      "max_first_diff": 0.047027587890625,
+      "max_second_diff": 0.043365478515625,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.48120301961898804,
+      "clipped_samples": 0,
+      "crest_factor_db": 15.702372550964355,
+      "dc_offset": -5.147451247466961e-6,
+      "duration_secs": 7.98,
+      "nan_or_inf_count": 0,
+      "num_samples": 383040,
+      "peak_dbfs": -14.578228950500488,
+      "peak_linear": 0.186676025390625,
+      "rms_dbfs": -30.280601501464844,
+      "rms_linear": 0.03061751089990139,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 797,
+    "init_ms": 62.942157,
+    "measured_f0_shift_st": -8.121664047241211,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/female_to_marcus_m8.wav",
+    "pitch": {
+      "mean_f0_hz": 142.52456665039062,
+      "median_f0_hz": 139.07321166992188,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 124.03141021728516,
+      "p90_f0_hz": 162.92269897460938,
+      "total_frames": 795,
+      "voiced_frames": 308,
+      "voiced_ratio": 0.3874213695526123
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.004766362253576517,
+      "hnr_db": 3.8939836025238037,
+      "spectral_centroid_hz": 1304.5625
+    }
+  },
+  "male_to_claire_p0": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 6.704901218414307,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.8945403695106506,
+      "hop_size": 480,
+      "max_first_diff": 0.127471923828125,
+      "max_second_diff": 0.130859375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.35749998688697815,
+      "clipped_samples": 0,
+      "crest_factor_db": 20.116573333740234,
+      "dc_offset": -0.00015384252765215933,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -13.395877838134766,
+      "peak_linear": 0.213897705078125,
+      "rms_dbfs": -33.512451171875,
+      "rms_linear": 0.021104618906974792,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 97.270151,
+    "measured_f0_shift_st": 0.06956256181001663,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_claire_p0.wav",
+    "pitch": {
+      "mean_f0_hz": 80.86566925048828,
+      "median_f0_hz": 75.261474609375,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 71.11357116699219,
+      "p90_f0_hz": 113.44589233398438,
+      "total_frames": 797,
+      "voiced_frames": 140,
+      "voiced_ratio": 0.175658717751503
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.04023696854710579,
+      "hnr_db": -0.07090382277965546,
+      "spectral_centroid_hz": 1447.31884765625
+    }
+  },
+  "male_to_claire_p10": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 2.279783248901367,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9562704563140869,
+      "hop_size": 480,
+      "max_first_diff": 0.161529541015625,
+      "max_second_diff": 0.160003662109375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.375,
+      "clipped_samples": 0,
+      "crest_factor_db": 19.692546844482422,
+      "dc_offset": -0.000049144109652843326,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -13.2703857421875,
+      "peak_linear": 0.217010498046875,
+      "rms_dbfs": -32.96293258666992,
+      "rms_linear": 0.02248295396566391,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 210.43675000000002,
+    "measured_f0_shift_st": 10.178317070007324,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_claire_p10.wav",
+    "pitch": {
+      "mean_f0_hz": 143.68228149414062,
+      "median_f0_hz": 134.9457550048828,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 126.68791198730469,
+      "p90_f0_hz": 167.2547149658203,
+      "total_frames": 797,
+      "voiced_frames": 194,
+      "voiced_ratio": 0.2434127926826477
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.03787623345851898,
+      "hnr_db": 2.855560541152954,
+      "spectral_centroid_hz": 1484.034423828125
+    }
+  },
+  "male_to_elena_p8": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 2.6801035404205322,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9920913577079773,
+      "hop_size": 480,
+      "max_first_diff": 0.149322509765625,
+      "max_second_diff": 0.129913330078125,
+      "total_click_spikes": 1,
+      "worst_spike_indices": [
+        24907
+      ]
+    },
+    "health": {
+      "active_speech_ratio": 0.3824999928474426,
+      "clipped_samples": 0,
+      "crest_factor_db": 19.493148803710938,
+      "dc_offset": -0.00008845416596159339,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -13.609147071838379,
+      "peak_linear": 0.208709716796875,
+      "rms_dbfs": -33.102294921875,
+      "rms_linear": 0.022125104442238808,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 73.544457,
+    "measured_f0_shift_st": 8.122370719909668,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_elena_p8.wav",
+    "pitch": {
+      "mean_f0_hz": 127.69097900390625,
+      "median_f0_hz": 119.83511352539062,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 113.08845520019531,
+      "p90_f0_hz": 145.8294219970703,
+      "total_frames": 797,
+      "voiced_frames": 201,
+      "voiced_ratio": 0.2521957457065582
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.05742858350276947,
+      "hnr_db": 2.628364324569702,
+      "spectral_centroid_hz": 1505.30322265625
+    }
+  },
+  "male_to_liam_m6": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 3.0658113956451416,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9538042545318604,
+      "hop_size": 480,
+      "max_first_diff": 0.228912353515625,
+      "max_second_diff": 0.209869384765625,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.3774999976158142,
+      "clipped_samples": 0,
+      "crest_factor_db": 21.834735870361328,
+      "dc_offset": -0.0001537853095214814,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -11.608935356140137,
+      "peak_linear": 0.26275634765625,
+      "rms_dbfs": -33.44367218017578,
+      "rms_linear": 0.021272392943501472,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 107.36970699999999,
+    "measured_f0_shift_st": -1.7436621189117432,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_liam_m6.wav",
+    "pitch": {
+      "mean_f0_hz": 74.51101684570312,
+      "median_f0_hz": 67.77764129638672,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 60.822669982910156,
+      "p90_f0_hz": 90.17724609375,
+      "total_frames": 797,
+      "voiced_frames": 29,
+      "voiced_ratio": 0.03638644888997078
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.17949749529361725,
+      "hnr_db": -0.9914665222167969,
+      "spectral_centroid_hz": 1384.480224609375
+    }
+  },
+  "male_to_liam_p0": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 4.37571907043457,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 1.0046213865280151,
+      "hop_size": 480,
+      "max_first_diff": 0.149627685546875,
+      "max_second_diff": 0.136077880859375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.39500001072883606,
+      "clipped_samples": 0,
+      "crest_factor_db": 20.51751708984375,
+      "dc_offset": -0.00017140459385700524,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -12.163996696472168,
+      "peak_linear": 0.246490478515625,
+      "rms_dbfs": -32.681514739990234,
+      "rms_linear": 0.023223314434289932,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 116.81048,
+    "measured_f0_shift_st": 0.19616027176380157,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_liam_p0.wav",
+    "pitch": {
+      "mean_f0_hz": 80.88420867919922,
+      "median_f0_hz": 75.8138427734375,
+      "octave_jump_rate": 0.013071895577013493,
+      "p10_f0_hz": 71.13497161865234,
+      "p90_f0_hz": 92.70298767089844,
+      "total_frames": 797,
+      "voiced_frames": 175,
+      "voiced_ratio": 0.21957339346408844
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.15077219903469086,
+      "hnr_db": 0.22886833548545837,
+      "spectral_centroid_hz": 1313.7950439453125
+    }
+  },
+  "male_to_liam_p6": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 4.500363826751709,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9762029051780701,
+      "hop_size": 480,
+      "max_first_diff": 0.187042236328125,
+      "max_second_diff": 0.159515380859375,
+      "total_click_spikes": 0,
+      "worst_spike_indices": []
+    },
+    "health": {
+      "active_speech_ratio": 0.39750000834465027,
+      "clipped_samples": 0,
+      "crest_factor_db": 19.886072158813477,
+      "dc_offset": -0.00015641585923731327,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -12.61082649230957,
+      "peak_linear": 0.234130859375,
+      "rms_dbfs": -32.49689865112305,
+      "rms_linear": 0.023722205311059952,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 69.640088,
+    "measured_f0_shift_st": 6.265691757202148,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_liam_p6.wav",
+    "pitch": {
+      "mean_f0_hz": 114.89453125,
+      "median_f0_hz": 107.64844512939453,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 100.72047424316406,
+      "p90_f0_hz": 134.2935333251953,
+      "total_frames": 797,
+      "voiced_frames": 186,
+      "voiced_ratio": 0.2333751618862152
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.1425401121377945,
+      "hnr_db": 1.8934218883514404,
+      "spectral_centroid_hz": 1305.806640625
+    }
+  },
+  "male_to_marcus_p0": {
+    "algorithmic_latency_ms": 30.52083396911621,
+    "avg_inference_ms": 6.201231956481934,
+    "backend": "CPU (AVX2+FMA+F16C) (2T)",
+    "clicks": {
+      "boundary_click_spikes": 0,
+      "hop_boundary_ratio": 0.9282921552658081,
+      "hop_size": 480,
+      "max_first_diff": 0.17950439453125,
+      "max_second_diff": 0.162322998046875,
+      "total_click_spikes": 1,
+      "worst_spike_indices": [
+        24854
+      ]
+    },
+    "health": {
+      "active_speech_ratio": 0.3824999928474426,
+      "clipped_samples": 0,
+      "crest_factor_db": 19.695606231689453,
+      "dc_offset": -1.6440550325569347e-6,
+      "duration_secs": 8.0,
+      "nan_or_inf_count": 0,
+      "num_samples": 384000,
+      "peak_dbfs": -13.533276557922363,
+      "peak_linear": 0.210540771484375,
+      "rms_dbfs": -33.2288818359375,
+      "rms_linear": 0.021804993972182274,
+      "sample_rate": 48000,
+      "silence_floor_dbfs": -120.0
+    },
+    "hops_executed": 799,
+    "init_ms": 67.87537999999999,
+    "measured_f0_shift_st": 0.2174483835697174,
+    "non_finite_count": 0,
+    "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/male_to_marcus_p0.wav",
+    "pitch": {
+      "mean_f0_hz": 81.92001342773438,
+      "median_f0_hz": 75.9071273803711,
+      "octave_jump_rate": 0.0,
+      "p10_f0_hz": 71.12682342529297,
+      "p90_f0_hz": 116.63683319091797,
+      "total_frames": 797,
+      "voiced_frames": 174,
+      "voiced_ratio": 0.21831870079040527
+    },
+    "spectral": {
+      "high_freq_energy_ratio": 0.078023262321949,
+      "hnr_db": 0.14529189467430115,
+      "spectral_centroid_hz": 1450.7623291015625
+    }
+  },
+  "parity_avx2_vs_scalar": {
+    "avx2": {
+      "avg_ms_per_hop": 3.2427371500000004,
+      "backend": "CPU (AVX2+FMA+F16C) (2T)",
+      "clicks": {
+        "boundary_click_spikes": 0,
+        "hop_boundary_ratio": 0.9447690844535828,
+        "hop_size": 240,
+        "max_first_diff": 0.130218505859375,
+        "max_second_diff": 0.252105712890625,
+        "total_click_spikes": 0,
+        "worst_spike_indices": []
+      },
+      "health": {
+        "active_speech_ratio": 0.47999998927116394,
+        "clipped_samples": 0,
+        "crest_factor_db": 16.646835327148438,
+        "dc_offset": -0.00010267130710417405,
+        "duration_secs": 2.0,
+        "nan_or_inf_count": 0,
+        "num_samples": 48000,
+        "peak_dbfs": -15.85467529296875,
+        "peak_linear": 0.161163330078125,
+        "rms_dbfs": -32.50151062011719,
+        "rms_linear": 0.02370961382985115,
+        "sample_rate": 24000,
+        "silence_floor_dbfs": -59.32218551635742
+      },
+      "hops": 200,
+      "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/parity_cpu_avx2.wav",
+      "pitch": {
+        "mean_f0_hz": 122.44633483886719,
+        "median_f0_hz": 118.22490692138672,
+        "octave_jump_rate": 0.0,
+        "p10_f0_hz": 113.32254028320312,
+        "p90_f0_hz": 134.42327880859375,
+        "total_frames": 197,
+        "voiced_frames": 61,
+        "voiced_ratio": 0.3096446692943573
+      },
+      "spectral": {
+        "high_freq_energy_ratio": 0.030963415279984474,
+        "hnr_db": 2.128993272781372,
+        "spectral_centroid_hz": 1331.33837890625
+      }
+    },
+    "parity": {
+      "compared_samples": 48000,
+      "log_spectral_distance_db": 0.10459036380052567,
+      "max_abs_error": 0.000030517578125,
+      "pearson_correlation": 1.0,
+      "rms_error": 6.680260185021325e-7,
+      "snr_db": 91.00262451171875,
+      "spectral_convergence": 0.00001985844392038416
+    },
+    "scalar": {
+      "avg_ms_per_hop": 24.390280804999996,
+      "backend": "CPU (Scalar) (2T)",
+      "clicks": {
+        "boundary_click_spikes": 0,
+        "hop_boundary_ratio": 0.9447715878486633,
+        "hop_size": 240,
+        "max_first_diff": 0.130218505859375,
+        "max_second_diff": 0.252105712890625,
+        "total_click_spikes": 0,
+        "worst_spike_indices": []
+      },
+      "health": {
+        "active_speech_ratio": 0.47999998927116394,
+        "clipped_samples": 0,
+        "crest_factor_db": 16.646835327148438,
+        "dc_offset": -0.00010266940080327913,
+        "duration_secs": 2.0,
+        "nan_or_inf_count": 0,
+        "num_samples": 48000,
+        "peak_dbfs": -15.85467529296875,
+        "peak_linear": 0.161163330078125,
+        "rms_dbfs": -32.50151062011719,
+        "rms_linear": 0.023709611967206,
+        "sample_rate": 24000,
+        "silence_floor_dbfs": -59.32218551635742
+      },
+      "hops": 200,
+      "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/parity_cpu_scalar.wav",
+      "pitch": {
+        "mean_f0_hz": 122.44633483886719,
+        "median_f0_hz": 118.22490692138672,
+        "octave_jump_rate": 0.0,
+        "p10_f0_hz": 113.32254028320312,
+        "p90_f0_hz": 134.42327880859375,
+        "total_frames": 197,
+        "voiced_frames": 61,
+        "voiced_ratio": 0.3096446692943573
+      },
+      "spectral": {
+        "high_freq_energy_ratio": 0.03096332959830761,
+        "hnr_db": 2.1289944648742676,
+        "spectral_centroid_hz": 1331.3045654296875
+      }
+    }
+  },
+  "parity_cpu_vs_gpu": {
+    "cpu": {
+      "avg_ms_per_hop": 3.4893243333333333,
+      "backend": "CPU (AVX2+FMA+F16C) (2T)",
+      "clicks": {
+        "boundary_click_spikes": 0,
+        "hop_boundary_ratio": 1.2060869932174683,
+        "hop_size": 240,
+        "max_first_diff": 0.150146484375,
+        "max_second_diff": 0.24310302734375,
+        "total_click_spikes": 0,
+        "worst_spike_indices": []
+      },
+      "health": {
+        "active_speech_ratio": 0.6399999856948853,
+        "clipped_samples": 0,
+        "crest_factor_db": 15.431836128234863,
+        "dc_offset": -0.00008601888112025335,
+        "duration_secs": 1.5,
+        "nan_or_inf_count": 0,
+        "num_samples": 36000,
+        "peak_dbfs": -15.81856632232666,
+        "peak_linear": 0.161834716796875,
+        "rms_dbfs": -31.250402450561523,
+        "rms_linear": 0.027382928878068924,
+        "sample_rate": 24000,
+        "silence_floor_dbfs": -54.47456359863281
+      },
+      "hops": 150,
+      "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/parity_cpu_ref_150hops.wav",
+      "pitch": {
+        "mean_f0_hz": 122.38402557373047,
+        "median_f0_hz": 118.46527862548828,
+        "octave_jump_rate": 0.0,
+        "p10_f0_hz": 113.32257080078125,
+        "p90_f0_hz": 134.4236297607422,
+        "total_frames": 147,
+        "voiced_frames": 62,
+        "voiced_ratio": 0.4217686951160431
+      },
+      "spectral": {
+        "high_freq_energy_ratio": 0.03277460113167763,
+        "hnr_db": 2.1338181495666504,
+        "spectral_centroid_hz": 1648.846435546875
+      }
+    },
+    "gpu": {
+      "avg_ms_per_hop": 13.44096402,
+      "backend": "GPU (Vulkan: Intel(R) Iris(R) Graphics 540 (SKL GT3) (Mesa 26.3.1 - kisak-mesa PPA))",
+      "clicks": {
+        "boundary_click_spikes": 0,
+        "hop_boundary_ratio": 1.2060136795043945,
+        "hop_size": 240,
+        "max_first_diff": 0.150146484375,
+        "max_second_diff": 0.24310302734375,
+        "total_click_spikes": 0,
+        "worst_spike_indices": []
+      },
+      "health": {
+        "active_speech_ratio": 0.6399999856948853,
+        "clipped_samples": 0,
+        "crest_factor_db": 15.431836128234863,
+        "dc_offset": -0.00008599260036135092,
+        "duration_secs": 1.5,
+        "nan_or_inf_count": 0,
+        "num_samples": 36000,
+        "peak_dbfs": -15.81856632232666,
+        "peak_linear": 0.161834716796875,
+        "rms_dbfs": -31.250402450561523,
+        "rms_linear": 0.027382925152778625,
+        "sample_rate": 24000,
+        "silence_floor_dbfs": -54.47456359863281
+      },
+      "hops": 150,
+      "output_wav": "/home/marvin/Dokumente/nextvc/qa/outputs/parity_gpu_iris540_150hops.wav",
+      "pitch": {
+        "mean_f0_hz": 122.38401794433594,
+        "median_f0_hz": 118.46517944335938,
+        "octave_jump_rate": 0.0,
+        "p10_f0_hz": 113.32258605957031,
+        "p90_f0_hz": 134.42364501953125,
+        "total_frames": 147,
+        "voiced_frames": 62,
+        "voiced_ratio": 0.4217686951160431
+      },
+      "spectral": {
+        "high_freq_energy_ratio": 0.0327751524746418,
+        "hnr_db": 2.1337950229644775,
+        "spectral_centroid_hz": 1648.8660888671875
+      }
+    },
+    "parity": {
+      "compared_samples": 36000,
+      "log_spectral_distance_db": 0.4488762617111206,
+      "max_abs_error": 0.000030517578125,
+      "pearson_correlation": 1.0,
+      "rms_error": 3.9299407035287e-6,
+      "snr_db": 76.86187744140625,
+      "spectral_convergence": 0.00009958117880159989
+    }
+  }
+}

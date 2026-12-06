@@ -1,0 +1,17 @@
+[model]
+version = "2.0.0-rc.0"
+name = "Liam"
+description = """
+Crisp, clear English male tenor voice (derived from LibriTTS-R speaker #160).
+"""
+
+[voice.0]
+name = "Liam"
+description = """
+Crisp, clear English male tenor voice (derived from LibriTTS-R speaker #160).
+"""
+average_pitch = 50.0
+
+[voice.0.portrait]
+path = ""
+description = ""

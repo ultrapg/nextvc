@@ -1,0 +1,17 @@
+[package]
+name = "nextvc-ui"
+version = "0.2.0"
+edition = "2021"
+description = "Consumer-grade desktop UI for NextVC real-time AI voice changer"
+
+[dependencies]
+nextvc-core = { path = "../nextvc-core" }
+eframe = { version = "0.30.0", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+egui = { version = "0.30.0", default-features = false, features = ["default_fonts"] }
+rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "async-std"] }
+crossbeam-channel = "0.5"
+png = "0.17"
+
+[[bin]]
+name = "nextvc-ui-preview"
+path = "src/bin/preview.rs"
