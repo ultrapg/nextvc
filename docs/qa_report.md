@@ -215,3 +215,18 @@ Verified directly on the final unpacked release archive `/home/marvin/Dokumente/
 
 - **Inference Speed (`VQ = 0%`)**: CPU AVX2 (2T) **`1.49–1.63 ms/hop`** (`RTF = 0.149`); Intel Iris 540 Vulkan **`9.28 ms/hop`** (`RTF = 0.928`, real-time on integrated GPU; `96.29 dB` English / `132.94 dB` German neural IR CPU-vs-GPU parity).
 - **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.
+
+---
+
+## 14. Silky Smooth Non-Choppy Wireless Headset (`16 kHz`) Final Release ZIP Verification
+
+Verified directly on the final unpacked release archive `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`, `sha256sum -c SHA256SUMS.txt` `OK` for all 5 files) after 1.5 s (`150`-hop) warm conversational hangover, `128`-sample cosine wake fade, jitter-proof wireless buffering (`22/22` `nextvc-audio` tests including 25–35 ms irregular 16 kHz burst test with `0` underruns/`0` holes), `noise_gate_enabled: false` default, and silky broadcast dynamics:
+
+| Full-Stack Case (Unpacked ZIP Binary) | Median F0 / p90 F0 | HNR | Silence Floor | Boundary Clicks / Ratio | Clipped / NaN | Multimodal Listening Verdict |
+|---------------------------------------|--------------------|-----|---------------|-------------------------|---------------|------------------------------|
+| `smooth_german_claire.wav` (German -> `Claire #58`) | `213.5 / 263.8 Hz` | **`4.97 dB`** | `-81.2 dBFS` | `0` (`ratio 1.07`) | `0 / 0` | **PASS** — Silky smooth, zero choppiness across pauses/breaths, natural German female |
+| `smooth_german_elena.wav` (German -> `Elena #186`) | `206.9 / 254.1 Hz` | **`4.86 dB`** | `-71.3 dBFS` | `0` (`ratio 1.03`) | `0 / 0` | **PASS** — Warm, smooth studio German female alto-mezzo |
+| `smooth_english_claire.wav` (English -> `Claire #58`) | `202.3 / 244.3 Hz` | `2.48 dB` | `-89.6 dBFS` | `0` (`ratio 0.98`) | `0 / 0` | **PASS** — Smooth, natural conversational English female (`0.000` octave jumps) |
+| `live_16k_smooth_german_claire.wav` (**Live PipeWire 16 kHz Mono Jabra Spec -> `NextVCVirtualMic`**) | `212.6 / 268.5 Hz` | **`4.93 dB`** | **`-93.7 dBFS`** | `0` (`ratio 0.93`) | `0 / 0` | **PASS** — Buttery smooth, zero choppiness, zero holes, zero clicks live on 16 kHz PipeWire |
+
+- **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.

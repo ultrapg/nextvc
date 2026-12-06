@@ -26,7 +26,10 @@ pub use model::{
     PITCH_ESTIMATOR_BYTES, PRENET_BLOCKS, PRENET_HEADS, SPEAKER_EMBEDDINGS_BASE_BYTES,
     SPEAKER_EMBEDDINGS_PER_SPEAKER_BYTES, VQ_CODEBOOK_SIZE, WAVEFORM_GENERATOR_BYTES,
 };
-pub use pipeline::{CpuConverter, DEFAULT_VQ_TOPK, PHONE_SELF_ATTN_KV_LEN};
+pub use pipeline::{
+    CpuConverter, DEFAULT_VQ_TOPK, PHONE_SELF_ATTN_KV_LEN, SILENCE_HANGOVER_HOPS,
+    WAKE_FADE_SAMPLES,
+};
 pub use pool::set_current_thread_affinity;
 
 #[cfg(test)]
@@ -125,7 +128,18 @@ mod tests {
             ..Default::default()
         };
 
-        for _ in 0..20 {
+        // Short conversational pause (50 hops = 500 ms) must keep Beatrice 100% warm (not asleep!)
+        for _ in 0..50 {
+            conv.process_hop(&silent_in, &silent_params, &mut out)
+                .unwrap();
+        }
+        assert!(
+            !conv.is_in_silence_sleep(),
+            "Beatrice must stay warm across short conversational pauses"
+        );
+
+        // Sustained silence (> 150 hops = 1.5 s) cleanly enters deep-sleep at exact 0.0
+        for _ in 50..160 {
             conv.process_hop(&silent_in, &silent_params, &mut out)
                 .unwrap();
         }

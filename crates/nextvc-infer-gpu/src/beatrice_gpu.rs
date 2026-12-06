@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use nextvc_core::{ConversionParams, NextVCError, Result, StreamingVoiceConverter};
-use nextvc_infer_cpu::{BeatriceModel, BeatriceSynthesizer, PitchFeatureExtractor, SimdMode};
+use nextvc_infer_cpu::{
+    BeatriceModel, BeatriceSynthesizer, PitchFeatureExtractor, SimdMode, SILENCE_HANGOVER_HOPS,
+    WAKE_FADE_SAMPLES,
+};
 use wgpu::util::DeviceExt;
 
 use crate::beatrice_kernels::{
@@ -39,11 +42,9 @@ const OUT_PF_OFF: u32 = 5872;
 const OUT_F0_OFF: u32 = 6384;
 const OUT_READBACK_FLOATS: usize = 512 + 240 + 512 + 1;
 
-/// Matches `nextvc-infer-cpu` silence optimization constants (Phase A RMSNorm hiss guard).
-const GATED_SILENCE_HANGOVER_HOPS: usize = 2;
-const UNGATED_SILENCE_HANGOVER_HOPS: usize = 6;
+/// Matches `nextvc-infer-cpu` warm conversational hangover (`150` hops = `1.5 s`) and
+/// silky cosine wake fade (`128` samples = `5.33 ms` @ 24 kHz).
 const SILENCE_RMS_THRESHOLD: f32 = 1.0e-4; // -80 dBFS
-const WAKE_FADE_SAMPLES: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 struct LaneScratch {
@@ -1519,7 +1520,8 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
             )));
         }
 
-        // Smart silence / inactivity optimization: rapid 2-hop gated ramp-out + zero GPU submits in sleep!
+        // Smart silence / inactivity optimization: stay 100% warm across 1.5 s conversational pauses,
+        // then smoothly fade out and skip GPU submits during sustained silence!
         let mut gated_fade_out_hop = false;
         if self.silence_opt_enabled {
             let is_silent = if params.silence_gate_active {
@@ -1532,15 +1534,9 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
                 (sq / (IN_HOP_SAMPLES as f32)).sqrt() < SILENCE_RMS_THRESHOLD
             };
 
-            let hangover = if params.silence_gate_active {
-                GATED_SILENCE_HANGOVER_HOPS
-            } else {
-                UNGATED_SILENCE_HANGOVER_HOPS
-            };
-
             if is_silent {
                 self.silent_hops = self.silent_hops.saturating_add(1);
-                if self.silent_hops > hangover {
+                if self.silent_hops > SILENCE_HANGOVER_HOPS {
                     if !self.in_deep_sleep {
                         self.clear_gpu_neural_state_preserve_auto_pitch();
                         self.synthesizer.clear_ola_buffers();
@@ -1553,7 +1549,7 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
                     output.copy_from_slice(&synth_out);
                     self.frame_index = self.frame_index.wrapping_add(1);
                     return Ok(());
-                } else if self.silent_hops == hangover {
+                } else if self.silent_hops == SILENCE_HANGOVER_HOPS {
                     gated_fade_out_hop = true;
                 }
             } else {
@@ -1570,12 +1566,10 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
         let mut pf = [0.0f32; 512];
         let f0_hz = self.run_neural_hop(input, params, &mut ir, &mut ap, &mut pf)?;
 
-        // Suppress residual vocoder aperiodic hiss on gated-silence hangover hops
-        if params.silence_gate_active && self.silence_opt_enabled {
-            let ap_scale = if gated_fade_out_hop { 0.0 } else { 0.25 };
-            for v in &mut ap {
-                *v *= ap_scale;
-            }
+        // Suppress residual vocoder aperiodic hiss only on the final fade-out hop into deep sleep,
+        // keeping natural breath and consonant tails untouched across normal conversational pauses.
+        if gated_fade_out_hop && self.silence_opt_enabled {
+            ap.fill(0.0);
         }
 
         let mut synth_out = [0.0f32; OUT_HOP_SAMPLES];

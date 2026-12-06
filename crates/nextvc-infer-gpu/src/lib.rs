@@ -495,10 +495,24 @@ mod tests {
             silence_gate_active: true,
             ..Default::default()
         };
-        for _ in 0..16 {
+
+        // 50 hops = 500 ms conversational pause: must stay 100% warm (no cold-start choppiness!)
+        for _ in 0..50 {
             gpu.process_hop(&silent_in, &silent_params, &mut out).unwrap();
         }
-        assert!(gpu.is_in_silence_sleep());
+        assert!(
+            !gpu.is_in_silence_sleep(),
+            "GPU must stay warm across a 500 ms conversational pause"
+        );
+
+        // Continue past SILENCE_HANGOVER_HOPS (150 hops = 1.5 s) -> enters deep sleep cleanly
+        for _ in 50..=nextvc_infer_cpu::SILENCE_HANGOVER_HOPS {
+            gpu.process_hop(&silent_in, &silent_params, &mut out).unwrap();
+        }
+        assert!(
+            gpu.is_in_silence_sleep(),
+            "GPU must enter deep-sleep after 1.5 s of continuous silence"
+        );
 
         let t0 = Instant::now();
         gpu.process_hop(&silent_in, &silent_params, &mut out).unwrap();
@@ -506,7 +520,7 @@ mod tests {
         println!("GPU silence-sleep hop latency: {sleep_ms:.4} ms");
         assert!(sleep_ms < 1.0, "Silence sleep should skip GPU submit (< 1ms)");
 
-        // Wake up smoothly with zero onset pop
+        // Wake up smoothly with 128-sample (5.33 ms) cosine fade-in and zero onset pop
         let speech_in: Vec<f32> = (0..IN_HOP_SAMPLES)
             .map(|i| 0.2 * (2.0 * std::f32::consts::PI * 200.0 * i as f32 / 16000.0).sin())
             .collect();

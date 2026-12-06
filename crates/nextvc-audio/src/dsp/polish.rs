@@ -107,12 +107,12 @@ impl PostVocoderPolish {
             env_release_coeff: 1.0 - (-1.0 / (0.025 * sr)).exp(),
             expander_gain: 1.0,
             exp_attack_coeff: 1.0 - (-1.0 / (0.002 * sr)).exp(),  // 2 ms fast onset wake-up
-            exp_release_coeff: 1.0 - (-1.0 / (0.065 * sr)).exp(), // 65 ms silky release
-            tail_hold_samples: (0.110 * sr).round() as usize,     // 110 ms protects vocoder tail & quiet syllables
+            exp_release_coeff: 1.0 - (-1.0 / (0.200 * sr)).exp(), // 200 ms silky non-pumping release
+            tail_hold_samples: (0.220 * sr).round() as usize,     // 220 ms protects breaths & soft word tails
             tail_counter: 0,
             hiss_threshold_lin: db_to_linear(-50.0),
-            pause_floor_gain: db_to_linear(-24.0),
-            deep_silence_floor_gain: db_to_linear(-36.0),
+            pause_floor_gain: db_to_linear(-12.0),
+            deep_silence_floor_gain: db_to_linear(-20.0),
             anti_imaging_lpf: Biquad::butterworth_lowpass(sample_rate, Self::ANTI_IMAGING_HZ),
             chest_trim,
             de_honk,

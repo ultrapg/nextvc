@@ -895,12 +895,12 @@ fn open_streams_with_fallback(
     telemetry: &Arc<SharedTelemetry>,
 ) -> Option<ActiveBackendStreams> {
     let (capture_period_ms, playback_target_ms) = preset_buffer_targets_ms(config.buffer_preset);
-    // Size ring buffers cleanly (~160 ms capacity -> plenty of jitter margin, tiny RAM footprint)
-    let rb_cap = ((INTERNAL_SAMPLE_RATE as usize * 160) / 1000).next_power_of_two();
-    // Pre-fill playback ring buffers with `tlength + 24 ms` of silence so both initial
-    // PipeWire buffer fill and 1024-sample (21.3 ms) PipeWire quantum bursts produce zero xruns.
+    // Size ring buffers cleanly (~250 ms capacity -> plenty of wireless HFP jitter margin, tiny RAM)
+    let rb_cap = ((INTERNAL_SAMPLE_RATE as usize * 250) / 1000).next_power_of_two();
+    // Pre-fill playback ring buffers with `tlength + 40 ms` of silence so initial PipeWire fill
+    // and irregular 25-35 ms wireless USB HFP (16 kHz) bursts + 10 ms block framing produce zero underruns.
     let prefill_samples =
-        ((INTERNAL_SAMPLE_RATE as usize * (playback_target_ms as usize + 24)) / 1000)
+        ((INTERNAL_SAMPLE_RATE as usize * (playback_target_ms as usize + 40)) / 1000)
             .min(rb_cap / 2);
 
     // Try PipeWire / PulseAudio native backend first.

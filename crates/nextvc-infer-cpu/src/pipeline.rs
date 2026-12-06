@@ -29,15 +29,14 @@ pub const DEFAULT_VQ_TOPK: usize = 6;
 /// (`128 * 40 ms = 5.12 s` of streaming context per phase).
 pub const PHONE_SELF_ATTN_KV_LEN: usize = 128;
 
-/// Consecutive silent hops when external noise gate is closed (`2 * 10 ms = 20 ms`)
-/// before entering deep-sleep, preventing `RMSNorm(phone_bias)` vocoder hiss during pauses.
-const GATED_SILENCE_HANGOVER_HOPS: usize = 2;
-/// Consecutive silent hops when relying on internal RMS energy detection (`6 * 10 ms = 60 ms`).
-const UNGATED_SILENCE_HANGOVER_HOPS: usize = 6;
+/// Consecutive silent hops (`150 * 10 ms = 1.5 seconds`) of continuous silence before
+/// entering low-CPU deep-sleep, keeping Beatrice 100% warm across every pause between
+/// words and sentences for silky-smooth, non-choppy conversational flow.
+pub const SILENCE_HANGOVER_HOPS: usize = 150;
 /// Input RMS threshold (`-80 dBFS`) for automatic silence detection.
 const SILENCE_RMS_THRESHOLD: f32 = 1.0e-4;
-/// Cosine fade-in length (samples @ 24 kHz = ~2.67 ms) when waking from deep-sleep silence.
-const WAKE_FADE_SAMPLES: usize = 64;
+/// Silky cosine fade-in length (samples @ 24 kHz = ~5.33 ms) when waking after >1.5 s silence.
+pub const WAKE_FADE_SAMPLES: usize = 128;
 
 // ============================================================================
 // CPU-Optimized Tap-Major Prepared Weights (~3.1 MB)
@@ -1172,17 +1171,11 @@ impl StreamingVoiceConverter for CpuConverter {
                 (sq / (IN_HOP_LENGTH as f32)).sqrt() < SILENCE_RMS_THRESHOLD
             };
 
-            let hangover = if params.silence_gate_active {
-                GATED_SILENCE_HANGOVER_HOPS
-            } else {
-                UNGATED_SILENCE_HANGOVER_HOPS
-            };
-
             if is_silent {
                 self.silent_hops = self.silent_hops.saturating_add(1);
-                if self.silent_hops > hangover {
+                if self.silent_hops > SILENCE_HANGOVER_HOPS {
                     if !self.in_deep_sleep {
-                        // Transition cleanly into deep-sleep: reset ConvNeXt states so wake-up is clean
+                        // Transition cleanly into deep-sleep after 1.5 s of sustained silence
                         self.phone_branch.backbone.reset();
                         self.pitch_branch.backbone.reset();
                         self.prenet_state.reset();
@@ -1199,7 +1192,7 @@ impl StreamingVoiceConverter for CpuConverter {
                     output.copy_from_slice(&self.synth_out);
                     self.frame_idx = self.frame_idx.wrapping_add(1);
                     return Ok(());
-                } else if self.silent_hops == hangover {
+                } else if self.silent_hops == SILENCE_HANGOVER_HOPS {
                     // Final hangover hop before deep-sleep: smoothly cosine-fade to zero
                     gated_fade_out_hop = true;
                 }
@@ -1456,12 +1449,10 @@ impl StreamingVoiceConverter for CpuConverter {
             },
         );
 
-        // Suppress residual vocoder aperiodic hiss on gated-silence hangover hops
-        if params.silence_gate_active && self.silence_opt_enabled {
-            let ap_scale = if gated_fade_out_hop { 0.0 } else { 0.25 };
-            for v in &mut self.ap_out {
-                *v *= ap_scale;
-            }
+        // Suppress residual vocoder aperiodic hiss only on the final fade-out hop into deep sleep,
+        // keeping natural breath and consonant tails untouched across normal conversational pauses.
+        if gated_fade_out_hop && self.silence_opt_enabled {
+            self.ap_out.fill(0.0);
         }
 
         // --- 24 kHz Pitch-Synchronous IR OLA + Noise OLA + 768-pt FFT Post-Filter ---

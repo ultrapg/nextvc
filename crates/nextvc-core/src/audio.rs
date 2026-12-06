@@ -33,7 +33,7 @@ impl Default for AudioConfig {
             input_gain_db: 0.0,
             output_gain_db: 0.0,
             noise_suppression: true,
-            noise_gate_enabled: true,
+            noise_gate_enabled: false,
             noise_gate_threshold_db: -55.0,
             limiter_enabled: true,
             monitor_enabled: false,

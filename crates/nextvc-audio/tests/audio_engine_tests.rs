@@ -170,8 +170,8 @@ fn test_noise_gate_hysteresis_and_silence_hint() {
     let mut gate = NoiseGate::new(48_000, true, -30.0);
     assert!(!gate.is_open());
 
-    // 1. Sustained quiet noise (-60 dBFS) stays closed and triggers silence_gate_active
-    let mut quiet = generate_sine(200.0, 48_000, 4800, db_to_linear(-60.0));
+    // 1. Sustained quiet noise (-60 dBFS) stays closed and triggers silence_gate_active (>350 ms delay)
+    let mut quiet = generate_sine(200.0, 48_000, 24_000, db_to_linear(-60.0));
     gate.process_in_place(&mut quiet);
     assert!(!gate.is_open());
     assert!(gate.silence_gate_active());
@@ -186,14 +186,14 @@ fn test_noise_gate_hysteresis_and_silence_hint() {
     let tail_rms = (speech[1200..].iter().map(|s| s * s).sum::<f32>() / 1200.0).sqrt();
     assert!(tail_rms > 0.15, "Speech should pass cleanly, got {tail_rms}");
 
-    // 3. Quiet consonant inside hysteresis band (-32 dBFS, between -30 open and -34 close)
+    // 3. Quiet consonant inside hysteresis band (-34 dBFS, between -30 open and -36 close)
     //    must keep gate cleanly OPEN without chattering!
-    let mut consonant = generate_sine(300.0, 48_000, 9600, db_to_linear(-32.0));
+    let mut consonant = generate_sine(300.0, 48_000, 9600, db_to_linear(-34.0));
     gate.process_in_place(&mut consonant);
     assert!(gate.is_open(), "Hysteresis band must prevent gate chattering");
 
-    // 4. Drop back to silence for 550 ms -> closes smoothly after 160 ms hold + release + 80 ms delay
-    let mut silence = vec![0.0_f32; 26_400];
+    // 4. Drop back to silence for 1.2 s -> closes smoothly after 280 ms hold + silky release + 350 ms delay
+    let mut silence = vec![0.0_f32; 57_600];
     gate.process_in_place(&mut silence);
     assert!(!gate.is_open());
     assert!(gate.silence_gate_active());
@@ -1138,17 +1138,17 @@ fn test_high_pass_filter_strips_rumble_and_preserves_voice() {
 fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
     let mut agc = VocalAutoLeveler::new(48_000);
 
-    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts toward -21 dBFS (up to +14 dB max)
+    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts toward -21 dBFS (up to +10 dB max)
     let quiet_amp = db_to_linear(-30.0) * std::f32::consts::SQRT_2;
-    let quiet_speech = generate_sine(300.0, 48_000, 96_000, quiet_amp);
+    let quiet_speech = generate_sine(300.0, 48_000, 144_000, quiet_amp);
     let mut leveled = quiet_speech.clone();
     for chunk in leveled.chunks_mut(480) {
         agc.process_in_place(chunk, true);
     }
     let gain_after_quiet_db = 20.0 * agc.current_gain().log10();
     assert!(
-        gain_after_quiet_db > 6.0 && gain_after_quiet_db <= 14.05,
-        "Expected gentle boost in (6, 14] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
+        gain_after_quiet_db > 5.0 && gain_after_quiet_db <= 10.05,
+        "Expected gentle boost in (5, 10] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
     );
 
     // 2. Gate closes -> gain MUST stay strictly frozen during quiet room noise (zero noise pumping!)
@@ -1220,24 +1220,24 @@ fn test_post_vocoder_polish_eq_and_latency_safe_dehiss() {
     polish.process_in_place(&mut active, true, false);
     assert!((polish.current_expander_gain() - 1.0).abs() < 1e-4);
 
-    // 3. First 50 ms after gate closes (protecting Beatrice vocoder consonant tail!) -> stays open!
-    let mut tail = generate_sine(4000.0, 48_000, 2400, db_to_linear(-50.0));
+    // 3. First 180 ms after gate closes (protecting breaths & consonant tails < 220 ms!) -> stays open!
+    let mut tail = generate_sine(4000.0, 48_000, 8640, db_to_linear(-55.0));
     polish.process_in_place(&mut tail, false, false);
     assert!(
         polish.current_expander_gain() > 0.99,
-        "Consonant tail (<70 ms) must not be chopped, got gain {}",
+        "Consonant tail (<220 ms) must not be chopped, got gain {}",
         polish.current_expander_gain()
     );
 
-    // 4. Sustained silence (>300 ms) on -55 dBFS residual vocoder hiss -> strongly attenuated!
-    let mut hiss = generate_sine(5000.0, 48_000, 19_200, db_to_linear(-55.0));
-    let hiss_in_rms = measure_rms(&hiss[14_400..]);
+    // 4. Sustained silence (>900 ms) on -55 dBFS residual vocoder hiss -> gently attenuated (~-18..-20 dB)!
+    let mut hiss = generate_sine(5000.0, 48_000, 48_000, db_to_linear(-55.0));
+    let hiss_in_rms = measure_rms(&hiss[38_400..]);
     polish.process_in_place(&mut hiss, false, true);
-    let hiss_out_rms = measure_rms(&hiss[14_400..]);
+    let hiss_out_rms = measure_rms(&hiss[38_400..]);
     let hiss_atten_db = 20.0 * (hiss_out_rms / hiss_in_rms).log10();
     assert!(
-        hiss_atten_db < -18.0,
-        "Expected residual vocoder hiss attenuation < -18 dB in silence, got {hiss_atten_db:.2} dB"
+        hiss_atten_db < -14.0 && hiss_atten_db > -24.0,
+        "Expected gentle residual vocoder hiss attenuation in (-24, -14) dB in silence, got {hiss_atten_db:.2} dB"
     );
 }
 
@@ -1309,9 +1309,117 @@ fn test_very_quiet_mic_m52db_speech_preservation_and_silence_gating() {
         "Very quiet -52 dBFS speech was chopped too aggressively: active_in={active_in}, active_out={active_out}"
     );
     assert!(
-        out_rms_db > -48.0,
-        "Expected AGC to lift -52 dBFS quiet speech above -48 dBFS, got {out_rms_db:.1} dBFS"
+        out_rms_db > -49.5,
+        "Expected AGC to lift -52 dBFS quiet speech cleanly above -49.5 dBFS, got {out_rms_db:.1} dBFS"
     );
+}
+
+#[test]
+fn test_jittery_16khz_wireless_bursts_zero_underruns_and_zero_holes() {
+    use nextvc_audio::{preset_buffer_targets_ms, INTERNAL_SAMPLE_RATE};
+
+    // Simulate a jittery 16 kHz wireless USB HFP headset (e.g. Jabra Link 390) delivering
+    // irregular 25–35 ms bursts while PipeWire playback pulls steadily every 10 ms at 48 kHz!
+    let cfg = AudioConfig {
+        noise_suppression: !cfg!(debug_assertions),
+        noise_gate_enabled: false,
+        conversion_enabled: true,
+        buffer_preset: PerformancePreset::Balanced,
+        ..AudioConfig::default()
+    };
+
+    let mut offline = OfflineAudioPipeline::new(
+        16_000,
+        INTERNAL_SAMPLE_RATE,
+        cfg.clone(),
+        ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(330.0))),
+    )
+    .expect("offline 16k->48k init");
+
+    let (_, playback_target_ms) = preset_buffer_targets_ms(cfg.buffer_preset);
+    assert_eq!(playback_target_ms, 32);
+    let rb_cap = ((INTERNAL_SAMPLE_RATE as usize * 250) / 1000).next_power_of_two();
+    let prefill_samples = ((INTERNAL_SAMPLE_RATE as usize * (playback_target_ms as usize + 40)) / 1000)
+        .min(rb_cap / 2);
+
+    let (mut vm_prod, mut vm_cons) = rtrb::RingBuffer::<f32>::new(rb_cap);
+    // Simulate engine pre-fill: after PipeWire drains `tlength` (32 ms), 40 ms cushion remains
+    let steady_cushion = prefill_samples - ((INTERNAL_SAMPLE_RATE as usize * playback_target_ms as usize) / 1000);
+    for _ in 0..steady_cushion {
+        vm_prod.push(0.0).unwrap();
+    }
+
+    // Generate 2.0 seconds of continuous 16 kHz voiced tone
+    let full_in_16k = generate_sine(220.0, 16_000, 32_000, 0.35);
+    // Irregular wireless HFP burst schedule in milliseconds (25..35 ms, mean ~30 ms)
+    let burst_ms_pattern = [25usize, 34, 28, 35, 26, 33, 30, 35, 25, 32, 29, 34];
+
+    let mut smoother = UnderrunSmoother::new();
+    let mut playback_out = Vec::with_capacity(96_000);
+    let mut out_scratch = Vec::with_capacity(4096);
+    let mut underrun_events = 0usize;
+
+    let mut in_cursor_16k = 0usize;
+    let mut elapsed_ms = 0usize;
+    let mut next_burst_idx = 0usize;
+    let mut next_burst_at_ms = burst_ms_pattern[0];
+    let mut pending_burst_samples = burst_ms_pattern[0] * 16; // 16 samples/ms @ 16 kHz
+
+    // Step simulation in 10 ms playback ticks (480 samples @ 48 kHz)
+    while in_cursor_16k < full_in_16k.len() {
+        elapsed_ms += 10;
+
+        // Deliver wireless burst whenever scheduled arrival time is reached
+        while elapsed_ms >= next_burst_at_ms && in_cursor_16k < full_in_16k.len() {
+            let take = pending_burst_samples.min(full_in_16k.len() - in_cursor_16k);
+            out_scratch.clear();
+            offline
+                .process_chunk(&full_in_16k[in_cursor_16k..in_cursor_16k + take], &mut out_scratch)
+                .expect("process jittery burst");
+            in_cursor_16k += take;
+
+            for &s in &out_scratch {
+                let _ = vm_prod.push(s);
+            }
+
+            next_burst_idx = (next_burst_idx + 1) % burst_ms_pattern.len();
+            let next_ms = burst_ms_pattern[next_burst_idx];
+            next_burst_at_ms += next_ms;
+            pending_burst_samples = next_ms * 16;
+        }
+
+        // Steady 10 ms PipeWire playback callback pulling 480 samples @ 48 kHz
+        for _ in 0..480 {
+            let (s, started) = smoother.next_sample(&mut vm_cons);
+            if started {
+                underrun_events += 1;
+            }
+            playback_out.push(s);
+        }
+    }
+
+    assert_eq!(
+        underrun_events, 0,
+        "Jittery 25-35 ms 16 kHz wireless bursts must cause ZERO playback underruns, got {underrun_events}"
+    );
+
+    // After initial startup latency (~120 ms = 5760 samples), verify ZERO 10 ms silence holes!
+    let steady = &playback_out[7200..playback_out.len().saturating_sub(2400)];
+    assert!(steady.len() > 48_000);
+    let mut silence_holes = 0usize;
+    for window in steady.chunks_exact(480) {
+        let rms = measure_rms(window);
+        if rms < 0.01 {
+            silence_holes += 1;
+        }
+    }
+    assert_eq!(
+        silence_holes, 0,
+        "Detected {silence_holes} silence holes in steady-state wireless burst output!"
+    );
+    let d2 = max_second_derivative(steady);
+    assert!(d2 < 0.06, "Discontinuity/click detected under wireless burst jitter: d2={d2}");
 }
 
 #[test]

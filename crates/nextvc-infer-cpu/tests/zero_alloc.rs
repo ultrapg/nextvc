@@ -84,16 +84,17 @@ fn process_hop_performs_zero_heap_allocations() {
     conv.process_hop(&hop_in, &params_spk1, &mut hop_out)
         .unwrap();
 
-    // Silence sleep + wake transition must allocate ZERO bytes!
+    // Silence sleep (>150 hops = 1.5s) + wake transition must allocate ZERO bytes!
     let silent = [0.0f32; IN_HOP_LENGTH];
     let silent_params = ConversionParams {
         silence_gate_active: true,
         ..params_spk1.clone()
     };
-    for _ in 0..16 {
+    for _ in 0..160 {
         conv.process_hop(&silent, &silent_params, &mut hop_out)
             .unwrap();
     }
+    assert!(conv.is_in_silence_sleep());
     conv.process_hop(&hop_in, &params_spk1, &mut hop_out)
         .unwrap();
 

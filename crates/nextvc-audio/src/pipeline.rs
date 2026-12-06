@@ -81,9 +81,12 @@ pub struct AudioPipeline {
     model_out_48k_scratch: Vec<f32>,
     conv_out_fifo: Vec<f32>,
     conv_out_fifo_len: usize,
-    /// Small initial cushion (in 48 kHz samples) absorbing sinc framing jitter between hops.
+    /// Small initial cushion (in 48 kHz samples) absorbing sinc framing & wireless burst jitter.
     conv_cushion_samples: usize,
     conv_primed: bool,
+    /// Smooth underrun state preventing harsh 480-sample hard-zero holes if conv_out_fifo ever dips.
+    last_conv_sample: f32,
+    conv_in_underrun: bool,
 
     // Exponentially smoothed inference timing
     smoothed_inference_ms: f32,
@@ -99,8 +102,10 @@ impl AudioPipeline {
         conv_params: ConversionParams,
     ) -> Result<Self> {
         let quality = preset_resampler_quality(config.buffer_preset);
+        // Keep ~2.5 ms framing across arbitrary input/output rates (40 @ 16k, 120 @ 48k)
+        let in_chunk = ((input_sample_rate as usize) / 400).clamp(32, 120);
         let in_to_internal =
-            StreamingResampler::new(input_sample_rate, INTERNAL_SAMPLE_RATE, 120, quality)?;
+            StreamingResampler::new(input_sample_rate, INTERNAL_SAMPLE_RATE, in_chunk, quality)?;
         let internal_to_out =
             StreamingResampler::new(INTERNAL_SAMPLE_RATE, output_sample_rate, 120, quality)?;
 
@@ -157,8 +162,10 @@ impl AudioPipeline {
             model_out_48k_scratch: Vec::with_capacity(16_384),
             conv_out_fifo: vec![0.0; 32_768],
             conv_out_fifo_len: 0,
-            conv_cushion_samples: 144, // 3 ms cushion at 48 kHz
+            conv_cushion_samples: 240, // 5 ms cushion at 48 kHz
             conv_primed: false,
+            last_conv_sample: 0.0,
+            conv_in_underrun: false,
             smoothed_inference_ms: 0.0,
             hop_budget_ms: 10.0,
         };
@@ -251,8 +258,10 @@ impl AudioPipeline {
 
         self.model_in_fifo_len = 0;
         self.conv_out_fifo_len = 0;
-        self.conv_cushion_samples = 144; // 3 ms anti-jitter cushion
+        self.conv_cushion_samples = 240; // 5 ms anti-jitter cushion at 48 kHz
         self.conv_primed = false;
+        self.last_conv_sample = 0.0;
+        self.conv_in_underrun = false;
         self.post_polish.reset();
         self.smoothed_inference_ms = 0.0;
         self.converter = Some(converter);
@@ -265,6 +274,8 @@ impl AudioPipeline {
         self.model_in_fifo_len = 0;
         self.conv_out_fifo_len = 0;
         self.conv_primed = false;
+        self.last_conv_sample = 0.0;
+        self.conv_in_underrun = false;
         self.post_polish.reset();
         if let Some(r) = &mut self.internal_to_model {
             r.reset();
@@ -310,10 +321,11 @@ impl AudioPipeline {
 
         if preset_changed {
             let quality = preset_resampler_quality(self.config.buffer_preset);
+            let in_chunk = ((self.input_sample_rate as usize) / 400).clamp(32, 120);
             self.in_to_internal = StreamingResampler::new(
                 self.input_sample_rate,
                 INTERNAL_SAMPLE_RATE,
-                120,
+                in_chunk,
                 quality,
             )?;
             self.internal_to_out = StreamingResampler::new(
@@ -404,6 +416,8 @@ impl AudioPipeline {
         self.model_in_fifo_len = 0;
         self.conv_out_fifo_len = 0;
         self.conv_primed = false;
+        self.last_conv_sample = 0.0;
+        self.conv_in_underrun = false;
         if let Some(r) = &mut self.internal_to_model {
             r.reset();
         }
@@ -635,6 +649,19 @@ impl AudioPipeline {
                 }
                 self.conv_out_fifo_len = rem;
 
+                // If recovering from a FIFO dip, smoothly fade in over 64 samples (1.33 ms)
+                if self.conv_in_underrun {
+                    const FADE_LEN: usize = 64;
+                    let fade_n = n.min(FADE_LEN);
+                    let start = self.last_conv_sample;
+                    for i in 0..fade_n {
+                        let t = (i + 1) as f32 / fade_n as f32;
+                        self.work_conv[i] = start * (1.0 - t) + self.work_conv[i] * t;
+                    }
+                    self.conv_in_underrun = false;
+                }
+                self.last_conv_sample = self.work_conv[n - 1];
+
                 // Bound drift if fifo ever grows beyond 4 blocks + cushion
                 let max_fifo = n * 4 + self.conv_cushion_samples;
                 if self.conv_out_fifo_len > max_fifo {
@@ -644,9 +671,32 @@ impl AudioPipeline {
                         .copy_within(drop_n..self.conv_out_fifo_len, 0);
                     self.conv_out_fifo_len = keep;
                 }
+            } else if self.conv_primed {
+                // Smooth underrun recovery: consume any remaining valid samples and ramp down
+                // gracefully over 64 samples (1.33 ms) instead of emitting a hard-zero hole!
+                let avail = self.conv_out_fifo_len.min(n);
+                if avail > 0 {
+                    self.work_conv[..avail].copy_from_slice(&self.conv_out_fifo[..avail]);
+                    self.conv_out_fifo_len = 0;
+                    self.last_conv_sample = self.work_conv[avail - 1];
+                }
+                let missing = n - avail;
+                let ramp_n = missing.min(64);
+                let start = self.last_conv_sample;
+                for i in 0..ramp_n {
+                    let t = (i + 1) as f32 / ramp_n as f32;
+                    let fade = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+                    self.work_conv[avail + i] = start * fade;
+                }
+                if avail + ramp_n < n {
+                    self.work_conv[avail + ramp_n..n].fill(0.0);
+                }
+                self.last_conv_sample = self.work_conv[n - 1];
+                self.conv_in_underrun = true;
             } else {
                 // Waiting for initial hop fill: emit clean silence on converted path
                 self.work_conv[..n].fill(0.0);
+                self.last_conv_sample = 0.0;
             }
 
             // 6b. Post-Vocoder De-Hiss & Subtle Studio Vocal Clarity EQ (converted path only;
@@ -739,9 +789,9 @@ pub fn preset_resampler_quality(preset: PerformancePreset) -> ResamplerQuality {
 /// xrun-free on older dual-core Intel laptops.
 pub fn preset_buffer_targets_ms(preset: PerformancePreset) -> (u32, u32) {
     match preset {
-        // (capture_period_ms, playback_target_ms)
-        PerformancePreset::Eco => (15, 30),
-        PerformancePreset::Balanced => (10, 20),
-        PerformancePreset::Quality => (10, 16),
+        // (capture_period_ms, playback_target_ms) — jitter-proof for 16 kHz wireless USB headsets
+        PerformancePreset::Eco => (15, 48),
+        PerformancePreset::Balanced => (10, 32),
+        PerformancePreset::Quality => (10, 24),
     }
 }
