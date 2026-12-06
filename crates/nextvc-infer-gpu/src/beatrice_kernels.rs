@@ -714,12 +714,12 @@ fn cross_attn_step(
 }
 
 // ---------------------------------------------------------------------------
-// 8. VQ kNN-VC top-4 with `conversion_strength` blending + mandatory RMSNorm
-//    Matches `nextvc_infer_cpu/src/pipeline.rs` lines 1179-1230 exactly!
+// 8. VQ kNN-VC top-6 (`DEFAULT_VQ_TOPK = 6`) with `conversion_strength` blending + RMSNorm
+//    Matches `nextvc_infer_cpu/src/pipeline.rs` exactly!
 // ---------------------------------------------------------------------------
 var<workgroup> vq_phone: array<f32, 128>;
 var<workgroup> vq_sims: array<f32, 512>;
-var<workgroup> vq_top_idx: array<u32, 4>;
+var<workgroup> vq_top_idx: array<u32, 6>;
 var<workgroup> vq_red: array<f32, 256>;
 
 @compute @workgroup_size(256, 1, 1)
@@ -762,7 +762,7 @@ fn vq_knn_rmsnorm(@builtin(local_invocation_id) lid: vec3<u32>) {
         workgroupBarrier();
 
         if (tid == 0u) {
-            for (var r: u32 = 0u; r < 4u; r = r + 1u) {
+            for (var r: u32 = 0u; r < 6u; r = r + 1u) {
                 var best_idx: u32 = 0u;
                 var best_val: f32 = -1e30;
                 for (var e: u32 = 0u; e < 512u; e = e + 1u) {
@@ -780,10 +780,10 @@ fn vq_knn_rmsnorm(@builtin(local_invocation_id) lid: vec3<u32>) {
         var blended: f32 = 0.0;
         if (tid < 128u) {
             var vq_mean: f32 = 0.0;
-            for (var r: u32 = 0u; r < 4u; r = r + 1u) {
+            for (var r: u32 = 0u; r < 6u; r = r + 1u) {
                 vq_mean = vq_mean + read_f16(cb_base + vq_top_idx[r] * 128u + tid);
             }
-            vq_mean = vq_mean * 0.25;
+            vq_mean = vq_mean * (1.0 / 6.0);
             if (strength >= 0.999) {
                 blended = vq_mean;
             } else {
@@ -893,38 +893,62 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
             }
         }
 
-        // 1. Zero-latency 1-frame causal octave-jump stabilizer matching `AutoPitchTracker::stabilize_raw_pitch`
+        // Continuous sub-bin F0 centroid inside winning 4-bin band (eliminates 12.5-cent stair-stepping)
+        let q_best_clamped = clamp(q_best, 1u, 447u);
+        var w_sum: f32 = 0.0;
+        var b_sum: f32 = 0.0;
+        for (var bin: u32 = max(b_max, 1u); bin < b_max + 4u; bin = bin + 1u) {
+            let pb = max(pp_prob[bin], 0.0);
+            w_sum = w_sum + pb;
+            b_sum = b_sum + f32(bin) * pb;
+        }
+        var raw_cont: f32 = f32(q_best_clamped);
+        if (w_sum > 1e-6) {
+            raw_cont = clamp(b_sum / w_sum, 1.0, 447.0);
+        }
+
+        // 1. Zero-latency 1-frame causal octave-jump stabilizer + gentle voiced F0 micro-jitter smoothing
+        //    Matches `AutoPitchTracker::stabilize_raw_pitch` bit-for-bit!
         let ap_st = hop.auto_pitch_state;
-        let og_st = ap_st - 2u;
-        var q_stab = q_best;
+        let og_st = ap_st - 3u; // [0]=prev_voiced_q, [1]=pending_jump, [2]=prev_voiced_cont_bins
+        var q_stab = q_best_clamped;
+        var cont_stab = raw_cont;
         if (unvoiced_proba >= 0.55 || hop.energy_now <= -1.45) {
             state[og_st + 1u] = 0.0;
+            state[og_st + 2u] = 0.0;
         } else {
             let prev_q_f = state[og_st];
             let pending = state[og_st + 1u];
+            let prev_cont_f = state[og_st + 2u];
             let octave_ambiguous = half_proba > 0.20 || dbl_proba > 0.20;
+            var held = false;
             if (prev_q_f >= 0.5) {
                 let prev_q = u32(prev_q_f + 0.5);
-                let diff = select(prev_q - q_best, q_best - prev_q, q_best >= prev_q);
+                let diff = select(prev_q - q_best_clamped, q_best_clamped - prev_q, q_best_clamped >= prev_q);
                 if (diff > 64u && octave_ambiguous && pending < 0.5) {
                     state[og_st + 1u] = 1.0;
                     q_stab = prev_q;
-                } else {
-                    state[og_st + 1u] = 0.0;
-                    state[og_st] = f32(q_best);
+                    cont_stab = select(f32(prev_q), prev_cont_f, prev_cont_f >= 0.5);
+                    held = true;
                 }
-            } else {
+            }
+            if (!held) {
+                if (prev_cont_f >= 0.5 && abs(raw_cont - prev_cont_f) <= 3.0) {
+                    cont_stab = 0.72 * raw_cont + 0.28 * prev_cont_f;
+                }
                 state[og_st + 1u] = 0.0;
-                state[og_st] = f32(q_best);
+                state[og_st] = f32(q_best_clamped);
+                state[og_st + 2u] = cont_stab;
             }
         }
 
-        // 2. Online AutoPitchTracker matching `nextvc_infer_cpu::AutoPitchTracker` bit-for-bit
+        // 2. Online AutoPitchTracker + subtle automatic cross-gender formant conditioning
         var ema = state[ap_st];
         var vframes = state[ap_st + 1u];
         let eff_unvoiced = select(unvoiced_proba, 1.0, half_proba > 0.30 || dbl_proba > 0.30);
+        let unvoiced_limit = select(0.25, 0.50, vframes < 0.5);
 
-        if (eff_unvoiced < 0.25 && hop.energy_now > -1.45 && q_stab >= 32u && q_stab <= 360u) {
+        if (eff_unvoiced < unvoiced_limit && hop.energy_now > -1.45 && q_stab >= 32u && q_stab <= 360u) {
             let raw_f = f32(q_stab);
             if (vframes < 0.5) {
                 ema = raw_f;
@@ -944,17 +968,29 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
         }
 
         var eff_shift = hop.pitch_shift_semitones;
+        var auto_formant: f32 = 0.0;
         if (hop.auto_pitch_enabled != 0u && vframes >= 0.5) {
             let target_bins = clamp((hop.target_avg_pitch_midi - 33.0) * 8.0, 1.0, 447.0);
             let auto_st = clamp((target_bins - ema) * 0.125, -16.0, 16.0);
             eff_shift = auto_st + hop.pitch_shift_semitones;
+            if (auto_st > 4.0) {
+                auto_formant = clamp((auto_st - 4.0) * 0.085, 0.0, 0.55);
+            } else if (auto_st < -4.0) {
+                auto_formant = clamp((auto_st + 4.0) * 0.06, -0.35, 0.0);
+            }
         }
+        state[ap_st + 2u] = auto_formant;
 
-        // Match Rust f32::round() (round half away from zero)
-        let scaled = eff_shift * 8.0;
-        let delta = select(floor(scaled + 0.5), ceil(scaled - 0.5), scaled < 0.0);
-        let q_shifted = clamp(f32(q_stab) + delta, 1.0, 447.0);
-        let f0_hz = 55.0 * pow(2.0, q_shifted / 96.0);
+        // 3. Apply continuous sub-bin shift matching `shift_sampled_pitch`
+        var q_shifted: f32 = f32(q_stab);
+        var f0_hz: f32 = 55.0 * pow(2.0, cont_stab / 96.0);
+        if (eff_shift != 0.0) {
+            let shifted_cont = clamp(cont_stab + eff_shift * 8.0, 1.0, 447.0);
+            // Match Rust f32::round() (round half away from zero)
+            let rounded = select(floor(shifted_cont + 0.5), ceil(shifted_cont - 0.5), shifted_cont < 0.0);
+            q_shifted = clamp(rounded, 1.0, 447.0);
+            f0_hz = 55.0 * pow(2.0, shifted_cont / 96.0);
+        }
 
         state[hop.resolved_qpitch_state] = q_shifted;
         state[hop.resolved_f0_state] = f0_hz;
@@ -983,7 +1019,9 @@ fn vocoder_cond_silu(@builtin(global_invocation_id) gid: vec3<u32>) {
     let v_spk = read_f16(hop.embed_speaker_offset + hop.speaker_id * 256u + c);
 
     // Smooth linear interpolation across the 9 formant bins (-2.0..=+2.0 in 0.5 st steps)
-    let f_pos = (clamp(hop.formant_shift, -2.0, 2.0) + 2.0) * 2.0;
+    // adding subtle automatic cross-gender neural formant conditioning from pitch_postprocess.
+    let eff_formant = clamp(hop.formant_shift + state[hop.auto_pitch_state + 2u], -2.0, 2.0);
+    let f_pos = (eff_formant + 2.0) * 2.0;
     let f_lo = min(u32(floor(f_pos)), 8u);
     let f_hi = min(f_lo + 1u, 8u);
     let f_frac = f_pos - f32(f_lo);

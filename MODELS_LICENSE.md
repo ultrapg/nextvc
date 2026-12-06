@@ -6,8 +6,8 @@ NextVC bundles four built-in Beatrice v2 (`2.0.0-rc.0`) voice models (`claire`, 
 
 | ID | Name | Gender | Source Checkpoint & Speaker | License |
 |---|---|---|---|---|
-| `claire` | Claire | Female | `151_checkpoint_libritts_r_200_02750000.pt.gz` (LibriTTS-R #170) | MIT AND CC BY 4.0 |
-| `elena` | Elena | Female | `151_checkpoint_libritts_r_200_02750000.pt.gz` (LibriTTS-R #5) | MIT AND CC BY 4.0 |
+| `claire` | Claire | Female | `151_checkpoint_libritts_r_200_02750000.pt.gz` (LibriTTS-R #58) | MIT AND CC BY 4.0 |
+| `elena` | Elena | Female | `151_checkpoint_libritts_r_200_02750000.pt.gz` (LibriTTS-R #186) | MIT AND CC BY 4.0 |
 | `marcus` | Marcus | Male | `151_checkpoint_libritts_r_200_02750000.pt.gz` (LibriTTS-R #30) | MIT AND CC BY 4.0 |
 | `liam` | Liam | Male | `151_checkpoint_libritts_r_200_02750000.pt.gz` (LibriTTS-R #160) | MIT AND CC BY 4.0 |
 

@@ -26,7 +26,7 @@ pub use model::{
     PITCH_ESTIMATOR_BYTES, PRENET_BLOCKS, PRENET_HEADS, SPEAKER_EMBEDDINGS_BASE_BYTES,
     SPEAKER_EMBEDDINGS_PER_SPEAKER_BYTES, VQ_CODEBOOK_SIZE, WAVEFORM_GENERATOR_BYTES,
 };
-pub use pipeline::{CpuConverter, PHONE_SELF_ATTN_KV_LEN};
+pub use pipeline::{CpuConverter, DEFAULT_VQ_TOPK, PHONE_SELF_ATTN_KV_LEN};
 pub use pool::set_current_thread_affinity;
 
 #[cfg(test)]
@@ -336,6 +336,18 @@ average_pitch = 62.5
             qst = quiet_tracker.compute_effective_shift_semitones(96, 0.05, -1.38, 60.0, 0.0, true);
         }
         assert!((qst - 15.0).abs() < 0.1, "quiet mic auto-pitch failed: {qst}");
+
+        // Instant first-syllable lock (unvoiced_proba = 0.42 on first frame)
+        let mut fast_tracker = AutoPitchTracker::new();
+        let first_st = fast_tracker.compute_effective_shift_semitones(104, 0.42, -0.5, 57.0, 0.0, true);
+        assert!(first_st > 10.0, "first-syllable lock failed: {first_st}");
+
+        // Automatic subtle neural formant shift for cross-gender vs same-gender
+        assert_eq!(AutoPitchTracker::auto_formant_shift_semitones(2.0), 0.0);
+        let m2f_fmt = AutoPitchTracker::auto_formant_shift_semitones(10.0);
+        assert!((0.45..=0.55).contains(&m2f_fmt), "unexpected M2F auto formant: {m2f_fmt}");
+        let f2m_fmt = AutoPitchTracker::auto_formant_shift_semitones(-10.0);
+        assert!((-0.40..=-0.25).contains(&f2m_fmt), "unexpected F2M auto formant: {f2m_fmt}");
 
         // 1-frame octave glitch suppression + 2-frame real leap acceptance
         tracker.reset();

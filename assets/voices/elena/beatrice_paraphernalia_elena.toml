@@ -2,15 +2,15 @@
 version = "2.0.0-rc.0"
 name = "Elena"
 description = """
-Warm, smooth English female mezzo voice (derived from LibriTTS-R speaker #5).
+Warm, studio-close English female alto-mezzo voice (derived from LibriTTS-R speaker #186).
 """
 
 [voice.0]
 name = "Elena"
 description = """
-Warm, smooth English female mezzo voice (derived from LibriTTS-R speaker #5).
+Warm, studio-close English female alto-mezzo voice (derived from LibriTTS-R speaker #186).
 """
-average_pitch = 58.0
+average_pitch = 56.5
 
 [voice.0.portrait]
 path = ""

@@ -688,12 +688,13 @@ pub struct BeatriceStateOffsets {
     pub pf_embed_ring: u32,
     pub pf_dw_ring: u32,
 
-    /// 2 short-term octave-jump stabilizer floats (`[prev_voiced_q, pending_jump_frames]`)
+    /// 3 short-term octave-jump & micro-jitter stabilizer floats
+    /// (`[prev_voiced_q, pending_jump_frames, prev_voiced_cont_bins]`)
     /// placed immediately before `auto_pitch_state` so silence sleep resets them while
     /// preserving the learned speaker baseline in `auto_pitch_state`.
     pub octave_guard_state: u32,
-    /// Trailing 2 floats (`[src_pitch_bins_ema, voiced_frames]`) preserved across silence deep-sleep,
-    /// cleared only on explicit `reset()`.
+    /// Trailing 3 floats (`[src_pitch_bins_ema, voiced_frames, resolved_auto_formant_shift]`)
+    /// preserved across silence deep-sleep, cleared only on explicit `reset()`.
     pub auto_pitch_state: u32,
 
     pub total_f32_elems: usize,
@@ -738,8 +739,8 @@ impl BeatriceStateOffsets {
         let ap_dw_ring = alloc(256 * 32);
         let pf_embed_ring = alloc(256 * 2);
         let pf_dw_ring = alloc(256 * 32);
-        let octave_guard_state = alloc(2);
-        let auto_pitch_state = alloc(2);
+        let octave_guard_state = alloc(3);
+        let auto_pitch_state = alloc(3);
 
         Self {
             phone_embed_ring,

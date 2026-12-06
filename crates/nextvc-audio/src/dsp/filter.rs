@@ -119,6 +119,40 @@ impl Biquad {
         }
     }
 
+    /// Audio EQ Cookbook high-shelf filter (`gain_db` boost/cut above `freq_hz`).
+    /// Use `q = FRAC_1_SQRT_2` (~0.7071) for a maximally flat Butterworth shelf.
+    pub fn high_shelf(sample_rate: u32, freq_hz: f64, q: f64, gain_db: f64) -> Self {
+        if gain_db.abs() < 1e-4 {
+            return Self::identity();
+        }
+        let fs = (sample_rate.max(8000)) as f64;
+        let f0 = freq_hz.clamp(100.0, fs * 0.45);
+        let q = q.clamp(0.2, 4.0);
+        let a = 10.0_f64.powf(gain_db / 40.0);
+        let w0 = TAU * f0 / fs;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 / (2.0 * q);
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+
+        let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+        let b0 = (a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha)) / a0;
+        let b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0)) / a0;
+        let b2 = (a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha)) / a0;
+        let a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cos_w0)) / a0;
+        let a2 = ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha) / a0;
+
+        Self {
+            b0,
+            b1,
+            b2,
+            a1,
+            a2,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
     /// Resets internal filter state to zero.
     pub fn reset(&mut self) {
         self.z1 = 0.0;

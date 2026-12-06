@@ -30,8 +30,9 @@ pub struct VocalAutoLeveler {
 }
 
 impl VocalAutoLeveler {
-    /// Target RMS in dBFS matching Beatrice v2 training distribution (-18 dBFS).
-    pub const TARGET_RMS_DB: f32 = -18.0;
+    /// Target RMS in dBFS (-21 dBFS): leaves 4–6 dB of clean dynamic peak headroom for
+    /// human speech (14–18 dB crest factor) so vowel peaks never slam into the limiter.
+    pub const TARGET_RMS_DB: f32 = -21.0;
     /// Maximum gentle boost (+14 dB) so quiet headsets (-52 dBFS) lift cleanly into Beatrice's sweet spot.
     pub const MAX_BOOST_DB: f32 = 14.0;
     /// Maximum gentle cut (-6 dB) to keep hot close-mic speech from saturating features.

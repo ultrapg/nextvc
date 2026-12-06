@@ -18,9 +18,12 @@ use crate::model::{
     BeatriceModel, Conv1dWeights, ConvNeXtStackWeights, CrossAttentionQOutWeights,
     SelfAttentionWeights, HIDDEN_CHANNELS, IN_HOP_LENGTH, IN_SAMPLE_RATE, KV_SPEAKER_CHANNELS,
     KV_SPEAKER_LEN, OUT_HOP_LENGTH, OUT_SAMPLE_RATE, PHONE_CHANNELS, PITCH_BINS, PRENET_BLOCKS,
-    PRENET_HEADS, VQ_CODEBOOK_SIZE, VQ_TOPK,
+    PRENET_HEADS, VQ_CODEBOOK_SIZE,
 };
 use crate::pool::{set_current_thread_affinity, WorkerPool};
+
+/// Default kNN-VC top-k neighbor count (`6` balances crisp female timbre & smooth vowel transitions).
+pub const DEFAULT_VQ_TOPK: usize = 6;
 
 /// Bounded KV cache depth per interleaved phase in `PhoneExtractor` self-attention
 /// (`128 * 40 ms = 5.12 s` of streaming context per phase).
@@ -982,6 +985,8 @@ pub struct CpuConverter {
 
     // Streaming counters & silence optimization state
     frame_idx: usize,
+    vq_topk: usize,
+    auto_formant_enabled: bool,
     silence_opt_enabled: bool,
     silent_hops: usize,
     in_deep_sleep: bool,
@@ -1047,6 +1052,8 @@ impl CpuConverter {
             pf_out: [0.0; 512],
             synth_out: [0.0; OUT_HOP_LENGTH],
             frame_idx: 0,
+            vq_topk: DEFAULT_VQ_TOPK,
+            auto_formant_enabled: true,
             silence_opt_enabled: true,
             silent_hops: 0,
             in_deep_sleep: false,
@@ -1072,6 +1079,17 @@ impl CpuConverter {
         &self.config
     }
 
+    /// Configures the kNN-VC top-k neighbor count (`1..=16`, default `4`).
+    pub fn set_vq_topk(&mut self, topk: usize) {
+        self.vq_topk = topk.clamp(1, 16);
+    }
+
+    /// Enables or disables automatic subtle neural formant conditioning on cross-gender
+    /// `auto_pitch` shifts (enabled by default).
+    pub fn set_auto_formant(&mut self, enabled: bool) {
+        self.auto_formant_enabled = enabled;
+    }
+
     /// Enables or disables smart silence deep-sleep optimization (enabled by default).
     /// Disable when running exact full-pipeline CPU-vs-GPU numerical parity tests on quiet inputs.
     pub fn set_silence_optimization(&mut self, enabled: bool) {
@@ -1092,6 +1110,32 @@ impl CpuConverter {
     #[inline]
     pub fn is_in_silence_sleep(&self) -> bool {
         self.in_deep_sleep
+    }
+
+    /// Last-hop diagnostic tensor views (for PyTorch reference parity verification).
+    #[inline]
+    pub fn last_phone_raw(&self) -> &[f32; PHONE_CHANNELS] {
+        &self.phone_raw
+    }
+    #[inline]
+    pub fn last_phone_norm(&self) -> &[f32; PHONE_CHANNELS] {
+        &self.phone_norm
+    }
+    #[inline]
+    pub fn last_pitch_logits(&self) -> &[f32; PITCH_BINS] {
+        &self.pitch_logits
+    }
+    #[inline]
+    pub fn last_ir_out(&self) -> &[f32; 512] {
+        &self.ir_out
+    }
+    #[inline]
+    pub fn last_ap_out(&self) -> &[f32; OUT_HOP_LENGTH] {
+        &self.ap_out
+    }
+    #[inline]
+    pub fn last_pf_out(&self) -> &[f32; 512] {
+        &self.pf_out
     }
 }
 
@@ -1219,12 +1263,13 @@ impl StreamingVoiceConverter for CpuConverter {
                 PHONE_CHANNELS,
             );
 
-            // Partial top-4 selection (zero allocation)
-            let mut top_idx = [0usize; VQ_TOPK];
-            let mut top_val = [f32::NEG_INFINITY; VQ_TOPK];
+            // Partial top-k selection (zero allocation, supports k in 1..=16)
+            let k = self.vq_topk.clamp(1, 16);
+            let mut top_idx = [0usize; 16];
+            let mut top_val = [f32::NEG_INFINITY; 16];
             for (idx, &sim) in self.vq_sim.iter().enumerate() {
-                if sim > top_val[VQ_TOPK - 1] {
-                    let mut pos = VQ_TOPK - 1;
+                if sim > top_val[k - 1] {
+                    let mut pos = k - 1;
                     while pos > 0 && sim > top_val[pos - 1] {
                         top_val[pos] = top_val[pos - 1];
                         top_idx[pos] = top_idx[pos - 1];
@@ -1237,11 +1282,11 @@ impl StreamingVoiceConverter for CpuConverter {
 
             let lut = f16_lut();
             self.vq_phone.fill(0.0);
-            const INV_TOPK: f32 = 1.0 / (VQ_TOPK as f32);
-            for &ci in &top_idx {
+            let inv_k = 1.0 / (k as f32);
+            for &ci in &top_idx[..k] {
                 let row = &codebook[ci * PHONE_CHANNELS..(ci + 1) * PHONE_CHANNELS];
                 for j in 0..PHONE_CHANNELS {
-                    self.vq_phone[j] += lut[row[j] as usize] * INV_TOPK;
+                    self.vq_phone[j] += lut[row[j] as usize] * inv_k;
                 }
             }
 
@@ -1286,8 +1331,16 @@ impl StreamingVoiceConverter for CpuConverter {
             4,
         );
 
-        // Smooth formant shift interpolation across the 9 bins (-2.0..=+2.0 in 0.5 st steps)
-        let f_pos = (params.formant_shift.clamp(-2.0, 2.0) + 2.0) * 2.0;
+        // Smooth formant shift interpolation across the 9 bins (-2.0..=+2.0 in 0.5 st steps).
+        // When `auto_pitch` shifts upward across genders, add subtle neural formant conditioning
+        // (`~+0.5 st`) on top of user's manual formant slider to eliminate masculine chest-formant bleed.
+        let auto_fmt = if params.auto_pitch && self.auto_formant_enabled {
+            AutoPitchTracker::auto_formant_shift_semitones(self.auto_pitch.last_auto_shift_semitones())
+        } else {
+            0.0
+        };
+        let eff_formant = (params.formant_shift + auto_fmt).clamp(-2.0, 2.0);
+        let f_pos = (eff_formant + 2.0) * 2.0;
         let f_lo = (f_pos.floor() as usize).min(8);
         let f_hi = (f_lo + 1).min(8);
         let f_frac = f_pos - f_lo as f32;

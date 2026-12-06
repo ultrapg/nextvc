@@ -17,15 +17,16 @@ pub use leveler::VocalAutoLeveler;
 pub use limiter::SoftKneeLimiter;
 pub use meter::{AtomicLevelMeter, LevelMeterProcessor, LevelSnapshot};
 pub use noise_gate::NoiseGate;
-pub use polish::PostVocoderPolish;
+pub use polish::{PostVocoderPolish, VocalPolishProfile};
 pub use resampler::{ResamplerQuality, StreamingResampler};
 
 /// Minimum represented dB floor for meters and silence thresholds.
 pub const MIN_DB: f32 = -96.0;
 
-/// Maximum peak ceiling (-0.1 dBFS in linear amplitude: 10^(-0.1/20) ~= 0.988553).
-/// We use 0.9885 to guarantee strictly <= -0.1 dBFS after float rounding.
-pub const LIMITER_CEILING_LINEAR: f32 = 0.9885;
+/// Maximum peak ceiling (-0.5 dBFS in linear amplitude: 10^(-0.5/20) ~= 0.94406).
+/// Strictly satisfies <= -0.1 dBFS while leaving clean inter-sample peak headroom for
+/// 48 kHz DACs and WebRTC/Discord Opus encoders (prevents upper-mid limiting grain).
+pub const LIMITER_CEILING_LINEAR: f32 = 0.9440;
 
 /// Converts decibels to linear amplitude gain.
 #[inline]

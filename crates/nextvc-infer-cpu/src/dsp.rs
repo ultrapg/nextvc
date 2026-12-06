@@ -76,7 +76,21 @@ pub fn decode_raw_pitch(logits: &[f32; PITCH_BINS]) -> SampledPitch {
     }
 
     let quantized_pitch = best_bin.clamp(1, PITCH_BINS - 1);
-    let f0_hz = 55.0 * 2.0_f32.powf(quantized_pitch as f32 / PITCH_BINS_PER_OCTAVE as f32);
+    // Probability-weighted continuous sub-bin centroid inside the winning 4-bin band
+    // eliminates 1/8-semitone (12.5-cent) discrete stair-stepping in overlap_add.
+    let mut w_sum = 0.0f32;
+    let mut b_sum = 0.0f32;
+    for bin in best_band.max(1)..(best_band + BAND_WIDTH) {
+        let p = probs[bin].max(0.0);
+        w_sum += p;
+        b_sum += (bin as f32) * p;
+    }
+    let cont_q = if w_sum > 1e-6 {
+        (b_sum / w_sum).clamp(1.0, (PITCH_BINS - 1) as f32)
+    } else {
+        quantized_pitch as f32
+    };
+    let f0_hz = 55.0 * 2.0_f32.powf(cont_q / PITCH_BINS_PER_OCTAVE as f32);
 
     SampledPitch {
         quantized_pitch,
@@ -87,16 +101,18 @@ pub fn decode_raw_pitch(logits: &[f32; PITCH_BINS]) -> SampledPitch {
     }
 }
 
-/// Applies a semitone shift to a decoded [`SampledPitch`].
+/// Applies a semitone shift to a decoded [`SampledPitch`], preserving sub-bin continuous `f0_hz`.
 #[inline]
 pub fn shift_sampled_pitch(raw: SampledPitch, pitch_shift_semitones: f32) -> SampledPitch {
     if pitch_shift_semitones == 0.0 {
         return raw;
     }
-    let delta =
-        (pitch_shift_semitones * (PITCH_BINS_PER_OCTAVE as f32 / 12.0)).round() as isize;
-    let shifted = (raw.quantized_pitch as isize + delta).clamp(1, (PITCH_BINS - 1) as isize) as usize;
-    let f0_hz = 55.0 * 2.0_f32.powf(shifted as f32 / PITCH_BINS_PER_OCTAVE as f32);
+    let raw_cont_bins =
+        ((raw.f0_hz / 55.0).max(1.0).log2() * PITCH_BINS_PER_OCTAVE as f32).clamp(1.0, (PITCH_BINS - 1) as f32);
+    let delta_bins = pitch_shift_semitones * (PITCH_BINS_PER_OCTAVE as f32 / 12.0);
+    let shifted_cont = (raw_cont_bins + delta_bins).clamp(1.0, (PITCH_BINS - 1) as f32);
+    let shifted = (shifted_cont.round() as usize).clamp(1, PITCH_BINS - 1);
+    let f0_hz = 55.0 * 2.0_f32.powf(shifted_cont / PITCH_BINS_PER_OCTAVE as f32);
     SampledPitch {
         quantized_pitch: shifted,
         f0_hz,
@@ -125,7 +141,9 @@ pub struct AutoPitchTracker {
     src_pitch_bins_ema: f32,
     voiced_frames: u32,
     prev_voiced_q: Option<usize>,
+    prev_voiced_cont_bins: Option<f32>,
     pending_jump_frames: u8,
+    last_auto_shift_semitones: f32,
 }
 
 impl AutoPitchTracker {
@@ -134,7 +152,9 @@ impl AutoPitchTracker {
             src_pitch_bins_ema: 0.0,
             voiced_frames: 0,
             prev_voiced_q: None,
+            prev_voiced_cont_bins: None,
             pending_jump_frames: 0,
+            last_auto_shift_semitones: 0.0,
         }
     }
 
@@ -142,13 +162,16 @@ impl AutoPitchTracker {
         self.src_pitch_bins_ema = 0.0;
         self.voiced_frames = 0;
         self.prev_voiced_q = None;
+        self.prev_voiced_cont_bins = None;
         self.pending_jump_frames = 0;
+        self.last_auto_shift_semitones = 0.0;
     }
 
-    /// Resets only the short-term octave-jump history (e.g., on silence sleep entry) while
-    /// keeping the learned speaker pitch baseline across brief conversational pauses.
+    /// Resets only the short-term octave-jump & micro-jitter history (e.g., on silence sleep entry)
+    /// while keeping the learned speaker pitch baseline across brief conversational pauses.
     pub fn reset_short_term_history(&mut self) {
         self.prev_voiced_q = None;
+        self.prev_voiced_cont_bins = None;
         self.pending_jump_frames = 0;
     }
 
@@ -160,24 +183,51 @@ impl AutoPitchTracker {
             .clamp(1.0, (PITCH_BINS - 1) as f32)
     }
 
-    /// Zero-latency 1-frame causal octave-jump stabilizer on raw decoded pitch.
+    /// Computes subtle automatic neural `embed_formant_shift` (in semitones) for cross-gender
+    /// pitch shifts when `auto_pitch` is active: eliminates masculine chest-formant bleed on
+    /// upward M2F conversion (`~+0.50 st`) while staying `0.0` for same-gender conversion.
+    #[inline]
+    pub fn auto_formant_shift_semitones(auto_pitch_shift_st: f32) -> f32 {
+        if auto_pitch_shift_st > 4.0 {
+            ((auto_pitch_shift_st - 4.0) * 0.085).clamp(0.0, 0.55)
+        } else if auto_pitch_shift_st < -4.0 {
+            ((auto_pitch_shift_st + 4.0) * 0.06).clamp(-0.35, 0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Returns the most recent automatic pitch shift (in semitones, excluding manual offset).
+    #[inline]
+    pub fn last_auto_shift_semitones(&self) -> f32 {
+        self.last_auto_shift_semitones
+    }
+
+    /// Zero-latency 1-frame causal octave-jump stabilizer + gentle voiced F0 micro-jitter smoothing.
     ///
-    /// If a voiced frame jumps by more than `8` semitones (`64` bins) from the previous
-    /// coherent voiced pitch AND exhibits octave ambiguity (`half_pitch_proba > 0.20` or
-    /// `double_pitch_proba > 0.20`), holds the previous coherent bin for 1 frame. If the
-    /// leap persists for 2 consecutive frames, accepts it immediately.
+    /// - If a voiced frame jumps by more than `8` semitones (`64` bins) from the previous
+    ///   coherent voiced pitch AND exhibits octave ambiguity (`half_pitch_proba > 0.20` or
+    ///   `double_pitch_proba > 0.20`), holds the previous coherent bin for 1 frame. If the
+    ///   leap persists for 2 consecutive frames, accepts it immediately.
+    /// - For tiny sustained-vowel micro-jitter (`<= 3` bins = `0.375 st`), lightly smooths
+    ///   continuous `f0_hz` (`0.72` current + `0.28` prev) without blurring real pitch glides.
     pub fn stabilize_raw_pitch(&mut self, raw: SampledPitch, energy: f32) -> SampledPitch {
         if raw.unvoiced_proba >= 0.55 || energy <= -1.45 {
             self.pending_jump_frames = 0;
+            self.prev_voiced_cont_bins = None;
             return raw;
         }
+
+        let raw_cont_bins = ((raw.f0_hz / 55.0).max(1.0).log2() * PITCH_BINS_PER_OCTAVE as f32)
+            .clamp(1.0, (PITCH_BINS - 1) as f32);
 
         if let Some(prev_q) = self.prev_voiced_q {
             let diff = raw.quantized_pitch.abs_diff(prev_q);
             let octave_ambiguous = raw.half_pitch_proba > 0.20 || raw.double_pitch_proba > 0.20;
             if diff > 64 && octave_ambiguous && self.pending_jump_frames == 0 {
                 self.pending_jump_frames = 1;
-                let f0_hz = 55.0 * 2.0_f32.powf(prev_q as f32 / PITCH_BINS_PER_OCTAVE as f32);
+                let held_cont = self.prev_voiced_cont_bins.unwrap_or(prev_q as f32);
+                let f0_hz = 55.0 * 2.0_f32.powf(held_cont / PITCH_BINS_PER_OCTAVE as f32);
                 return SampledPitch {
                     quantized_pitch: prev_q,
                     f0_hz,
@@ -186,9 +236,21 @@ impl AutoPitchTracker {
             }
         }
 
+        let smoothed_cont = if let Some(prev_cont) = self.prev_voiced_cont_bins {
+            if (raw_cont_bins - prev_cont).abs() <= 3.0 {
+                0.72 * raw_cont_bins + 0.28 * prev_cont
+            } else {
+                raw_cont_bins
+            }
+        } else {
+            raw_cont_bins
+        };
+
         self.pending_jump_frames = 0;
         self.prev_voiced_q = Some(raw.quantized_pitch);
-        raw
+        self.prev_voiced_cont_bins = Some(smoothed_cont);
+        let f0_hz = 55.0 * 2.0_f32.powf(smoothed_cont / PITCH_BINS_PER_OCTAVE as f32);
+        SampledPitch { f0_hz, ..raw }
     }
 
     /// Updates the voiced pitch estimate and returns the total effective semitone shift
@@ -202,9 +264,10 @@ impl AutoPitchTracker {
         manual_pitch_semitones: f32,
         auto_pitch_enabled: bool,
     ) -> f32 {
-        // Only update baseline on confidently voiced, audible speech in human F0 range (~69..740 Hz).
-        // `energy > -1.45` stays strictly above the `-1.50` silence floor while tracking quiet mics (~-52 dBFS).
-        if unvoiced_proba < 0.25 && energy > -1.45 && (32..=360).contains(&raw_q_pitch) {
+        // Accept `unvoiced_proba < 0.50` on the very first voiced frame so the opening syllable
+        // locks immediately without starting unshifted; use stricter `< 0.25` once seeded.
+        let unvoiced_limit = if self.voiced_frames == 0 { 0.50 } else { 0.25 };
+        if unvoiced_proba < unvoiced_limit && energy > -1.45 && (32..=360).contains(&raw_q_pitch) {
             let raw_f = raw_q_pitch as f32;
             if self.voiced_frames == 0 {
                 self.src_pitch_bins_ema = raw_f;
@@ -223,6 +286,7 @@ impl AutoPitchTracker {
         }
 
         if !auto_pitch_enabled || self.voiced_frames == 0 {
+            self.last_auto_shift_semitones = 0.0;
             return manual_pitch_semitones;
         }
 
@@ -230,6 +294,7 @@ impl AutoPitchTracker {
         let auto_st = ((target_bins - self.src_pitch_bins_ema)
             / (PITCH_BINS_PER_OCTAVE as f32 / 12.0))
             .clamp(-16.0, 16.0);
+        self.last_auto_shift_semitones = auto_st;
         auto_st + manual_pitch_semitones
     }
 

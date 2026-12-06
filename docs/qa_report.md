@@ -181,3 +181,20 @@ Verified directly on the unpacked release archive `/home/marvin/Dokumente/nextvc
   - **DBus System Tray**: `0` NextVC `StatusNotifierItem` registered by default.
   - **Teardown**: `0` leftover NextVC PipeWire sources or sinks after `SIGTERM`.
 - **Workspace Test Suite**: **75 / 75 passing** across all 8 crates (`nextvc-audio`: 21, `nextvc-ui`: 11, `nextvc-infer-cpu`: 10, `nextvc-app`: 10, `nextvc-linux`: 9, `nextvc-infer-gpu`: 7, `nextvc-qa`: 5, `nextvc-core`: 2).
+
+---
+
+## 12. Male-to-Female Realism, PyTorch Parity & Final Release ZIP Verification
+
+Verified on `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`, `sha256sum -c SHA256SUMS.txt` `OK` for all 5 files) after official PyTorch Beatrice `2.0.0-rc.0` parity audit (`phone_raw cos=0.999946`, `pitch_logits cos=0.999903`, `ir_raw cos=0.999613`, `ap_raw cos=0.993906`, `pf_raw cos=0.999975`), female speaker upgrades (`Claire -> LibriTTS-R #58 @ MIDI 57.0`, `Elena -> LibriTTS-R #186 @ MIDI 56.5`), inference realism upgrades (sub-bin F0 centroid, micro-jitter smoothing, instant first-syllable lock, subtle cross-gender auto-formant, `VQ_TOPK=6`), and `StudioSilky` 48 kHz vocal polish (`53.0 ms` live latency):
+
+| Full-Stack 48 kHz Case (Unpacked ZIP Binary) | Median F0 / p90 F0 | Silence Floor | Peak / RMS | Octave Jump Rate | Clicks / Clipping | Multimodal Listening Verdict |
+|----------------------------------------------|--------------------|---------------|------------|------------------|-------------------|------------------------------|
+| `final_conv_to_claire.wav` (`123 Hz` male -> `Claire #58`) | **`203.3 / 243.5 Hz`** (vs old `239.5 / 286.4 Hz`) | **`-89.9 dBFS`** (`-21 dB` quieter!) | `-0.50 / -23.1 dBFS` | `0.000` | `0 / 0` | **PASS** — Genuinely natural, dry, conversational adult female voice from syllable 1 |
+| `final_conv_to_elena.wav` (`123 Hz` male -> `Elena #186`) | **`195.8 / 236.1 Hz`** | **`-81.8 dBFS`** | `-0.50 / -22.9 dBFS` | `0.008` | `0 / 0` | **PASS** — Warm, studio-close female alto-mezzo, zero chest-formant bleed |
+| `final_bass_to_claire.wav` (`75 Hz` bass -> `Claire #58`) | **`188.3 / 273.5 Hz`** | **`-86.6 dBFS`** | `-1.07 / -24.1 dBFS` | `0.000` | `0 / 0` | **PASS** — Clean, intelligible female voice even from a bass narrator |
+| `final_female_to_marcus.wav` (`222 Hz` female -> `Marcus #30`) | **`99.1 / 116.0 Hz`** | `-63.7 dBFS` | `-2.32 / -23.4 dBFS` | `0.000` | `0 / 0` | **PASS** — Deep, warm, natural male baritone |
+| `live_conv_to_claire.wav` (**Live PipeWire `NextVCVirtualMic`**) | **`185.5 / 226.0 Hz`** | **`-120.0 dBFS`** | `-0.50 / -23.4 dBFS` | `0.000` | `0 / 0` | **PASS** — Studio-clean, natural live female speech straight out of `NextVC Virtual Microphone` |
+
+- **Full-Stack 48 kHz CPU vs GPU Parity (`9.0 s`, `432,000` samples, `conv_male -> Claire #58`)**: **`pearson = 0.9999995`**, **`spectral_convergence = 0.000278`**, `CPU 2.27–2.93 ms/hop`, `GPU Iris 540 12.48 ms/hop` (`94.69 dB` f32 auto-pitch parity in `nextvc-infer-gpu`).
+- **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.

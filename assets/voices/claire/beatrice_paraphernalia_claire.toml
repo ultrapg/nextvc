@@ -2,15 +2,15 @@
 version = "2.0.0-rc.0"
 name = "Claire"
 description = """
-Clear, bright English female voice with crisp articulation (derived from LibriTTS-R speaker #170).
+Clean, natural conversational English female voice with crisp articulation (derived from LibriTTS-R speaker #58).
 """
 
 [voice.0]
 name = "Claire"
 description = """
-Clear, bright English female voice with crisp articulation (derived from LibriTTS-R speaker #170).
+Clean, natural conversational English female voice with crisp articulation (derived from LibriTTS-R speaker #58).
 """
-average_pitch = 60.0
+average_pitch = 57.0
 
 [voice.0.portrait]
 path = ""

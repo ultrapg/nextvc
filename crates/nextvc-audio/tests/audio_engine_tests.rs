@@ -1138,7 +1138,7 @@ fn test_high_pass_filter_strips_rumble_and_preserves_voice() {
 fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
     let mut agc = VocalAutoLeveler::new(48_000);
 
-    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts toward -18 dBFS (up to +14 dB max)
+    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts toward -21 dBFS (up to +14 dB max)
     let quiet_amp = db_to_linear(-30.0) * std::f32::consts::SQRT_2;
     let quiet_speech = generate_sine(300.0, 48_000, 96_000, quiet_amp);
     let mut leveled = quiet_speech.clone();
@@ -1147,8 +1147,8 @@ fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
     }
     let gain_after_quiet_db = 20.0 * agc.current_gain().log10();
     assert!(
-        gain_after_quiet_db > 8.0 && gain_after_quiet_db <= 14.05,
-        "Expected gentle boost in (8, 14] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
+        gain_after_quiet_db > 6.0 && gain_after_quiet_db <= 14.05,
+        "Expected gentle boost in (6, 14] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
     );
 
     // 2. Gate closes -> gain MUST stay strictly frozen during quiet room noise (zero noise pumping!)
@@ -1189,20 +1189,30 @@ fn test_post_vocoder_polish_eq_and_latency_safe_dehiss() {
         20.0 * (measure_rms(&sig[8_000..]) / in_rms).log10()
     };
 
-    let db_240 = measure_eq_db(240.0);
-    let db_3200 = measure_eq_db(3_200.0);
+    let db_135 = measure_eq_db(135.0);
+    let db_230 = measure_eq_db(230.0);
+    let db_2800 = measure_eq_db(2_800.0);
+    let db_7500 = measure_eq_db(7_500.0);
     let db_18000 = measure_eq_db(18_000.0);
     assert!(
-        (-1.6..=-0.8).contains(&db_240),
-        "Expected subtle -1.2 dB low-mid cleanup at 240 Hz, got {db_240:.2} dB"
+        (-1.4..=-0.6).contains(&db_135),
+        "Expected subtle -1.0 dB chest trim at 135 Hz, got {db_135:.2} dB"
     );
     assert!(
-        (1.1..=1.9).contains(&db_3200),
-        "Expected subtle +1.5 dB presence bell at 3.2 kHz, got {db_3200:.2} dB"
+        (-0.35..=0.2).contains(&db_230),
+        "Expected female fundamental warmth (230 Hz) preserved near 0 dB, got {db_230:.2} dB"
     );
     assert!(
-        db_18000 < -8.0,
-        "Expected 11.2 kHz anti-imaging LPF to attenuate 18 kHz fizz < -8 dB, got {db_18000:.2} dB"
+        (-1.2..=-0.4).contains(&db_2800),
+        "Expected subtle -0.8 dB upper-mid de-honk at 2.8 kHz, got {db_2800:.2} dB"
+    );
+    assert!(
+        (0.2..=1.5).contains(&db_7500),
+        "Expected silky air shelf boost around 7.5 kHz, got {db_7500:.2} dB"
+    );
+    assert!(
+        db_18000 < -7.5,
+        "Expected 11.4 kHz anti-imaging LPF to attenuate 18 kHz fizz < -7.5 dB, got {db_18000:.2} dB"
     );
 
     // 2. Active speech -> expander gain stays strictly unity (1.0)

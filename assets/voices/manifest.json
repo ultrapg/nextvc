@@ -32,40 +32,40 @@
       "id": "claire",
       "name": "Claire",
       "gender": "Female",
-      "description": "Clear, bright English female voice with crisp articulation (derived from LibriTTS-R speaker #170).",
+      "description": "Clean, natural conversational English female voice with crisp articulation (derived from LibriTTS-R speaker #58).",
       "author": "Project Beatrice (trained on LibriTTS-R)",
       "license": "MIT AND CC-BY-4.0",
-      "average_pitch_midi": 60.0,
-      "average_pitch_hz": 261.63,
+      "average_pitch_midi": 57.0,
+      "average_pitch_hz": 220.0,
       "source_checkpoint": "fierce-cats/beatrice-trainer/assets/pretrained/151_checkpoint_libritts_r_200_02750000.pt.gz",
-      "source_speaker_index": 170,
+      "source_speaker_index": 58,
       "dir": "claire",
       "toml": "beatrice_paraphernalia_claire.toml",
-      "toml_sha256": "67bd7c01e39113d964983ad58d169aee5934d28a4083cdc7c2b770c126a64611",
+      "toml_sha256": "2b3e7e01b507b30a324b6feac6c54e1f22601c001dd2044c014ab0721ee7da74",
       "speaker_embeddings": {
         "file": "speaker_embeddings.bin",
         "bytes": 234496,
-        "sha256": "43ebb56c4901a0261c741b10e3329dce4375570206a82e578ed489d564c3209a"
+        "sha256": "1622181c0a3e37c6f53fad5deecc276379561a98e3d58a58ca1e604c9cfc4e66"
       }
     },
     {
       "id": "elena",
       "name": "Elena",
       "gender": "Female",
-      "description": "Warm, smooth English female mezzo voice (derived from LibriTTS-R speaker #5).",
+      "description": "Warm, studio-close English female alto-mezzo voice (derived from LibriTTS-R speaker #186).",
       "author": "Project Beatrice (trained on LibriTTS-R)",
       "license": "MIT AND CC-BY-4.0",
-      "average_pitch_midi": 58.0,
-      "average_pitch_hz": 233.08,
+      "average_pitch_midi": 56.5,
+      "average_pitch_hz": 213.74,
       "source_checkpoint": "fierce-cats/beatrice-trainer/assets/pretrained/151_checkpoint_libritts_r_200_02750000.pt.gz",
-      "source_speaker_index": 5,
+      "source_speaker_index": 186,
       "dir": "elena",
       "toml": "beatrice_paraphernalia_elena.toml",
-      "toml_sha256": "7faa44650daef9c9a43fc3a75492469b9af53a4a9c0c8af4d3519f7002f5dd0f",
+      "toml_sha256": "9b2acdc5f392c7798ddcce71422a1bc61ac931b2178c7c45a995f30673d60fb0",
       "speaker_embeddings": {
         "file": "speaker_embeddings.bin",
         "bytes": 234496,
-        "sha256": "33776e53eb320ef1508ec1ed12c431fbee36a8b0211b8d64a4a953392407db8a"
+        "sha256": "8bbbc21738009c056c1802c6831ec460f8199fceea12dd95f161ee4f0d779138"
       }
     },
     {

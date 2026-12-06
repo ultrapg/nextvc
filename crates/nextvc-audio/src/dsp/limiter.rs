@@ -26,7 +26,7 @@ impl SoftKneeLimiter {
         Self {
             enabled,
             ceiling: LIMITER_CEILING_LINEAR,
-            knee_start: LIMITER_CEILING_LINEAR * 0.78, // ~ -2.2 dBFS soft-knee onset
+            knee_start: LIMITER_CEILING_LINEAR * 0.74, // ~ -3.1 dBFS gentle soft-knee onset
             delay_line: vec![0.0; lookahead_samples],
             delay_pos: 0,
             lookahead_samples,

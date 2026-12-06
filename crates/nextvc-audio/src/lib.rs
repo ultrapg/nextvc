@@ -28,7 +28,7 @@ pub use dsp::{
     db_to_linear, linear_to_db, sanitize_sample, AtomicLevelMeter, Biquad, CrossfadeController,
     GainSmoother, HighPassFilter, LevelMeterProcessor, LevelSnapshot, MixMode, ModelSwitchPhase,
     NoiseGate, NoiseSuppressor, PostVocoderPolish, ResamplerQuality, SoftKneeLimiter,
-    StreamingResampler, VocalAutoLeveler, LIMITER_CEILING_LINEAR, MIN_DB,
+    StreamingResampler, VocalAutoLeveler, VocalPolishProfile, LIMITER_CEILING_LINEAR, MIN_DB,
 };
 pub use engine::{
     AudioEngine, AudioEngineOptions, ModelLoaderFn, DEFAULT_VIRTUAL_MIC_DISPLAY_NAME,
