@@ -29,15 +29,24 @@ pub const DEFAULT_VQ_TOPK: usize = 6;
 pub const DEFAULT_VOICED_AP_SCALE: f32 = 1.0;
 
 /// Bounded KV cache depth per interleaved phase in `PhoneExtractor` self-attention
-/// (`128 * 40 ms = 5.12 s` of streaming context per phase).
-pub const PHONE_SELF_ATTN_KV_LEN: usize = 128;
+/// (`256 * 40 ms = 10.24 s` of streaming context per phase).
+pub const PHONE_SELF_ATTN_KV_LEN: usize = 256;
+/// Number of initial tokens per phase permanently pinned as attention sinks (`slots 0..4`).
+/// Ring wraparound overwrites `4..256` so learned attention sinks are never evicted.
+pub const PHONE_SELF_ATTN_SINKS: usize = 4;
 
 /// Consecutive silent hops (`150 * 10 ms = 1.5 seconds`) of continuous silence before
 /// entering low-CPU deep-sleep, keeping Beatrice 100% warm across every pause between
 /// words and sentences for silky-smooth, non-choppy conversational flow.
 pub const SILENCE_HANGOVER_HOPS: usize = 150;
-/// Input RMS threshold (`-80 dBFS`) for automatic silence detection.
+/// Input RMS threshold (`-80 dBFS`) for automatic deep-sleep silence detection.
 const SILENCE_RMS_THRESHOLD: f32 = 1.0e-4;
+/// Input RMS threshold (`~-52 dBFS`) for idle room-noise KV-cache hygiene (strictly above
+/// typical `-65..-55 dBFS` mic room noise, strictly below `-48..-44 dBFS` quiet speech/whispers).
+pub const IDLE_NOISE_RMS_THRESHOLD: f32 = 2.5e-3;
+/// Consecutive low-energy room-noise hops (`150 * 10 ms = 1.5 s`) before arming a clean
+/// `PhoneExtractor` self-attention KV reset on the next active speech onset (without gating audio).
+pub const IDLE_NOISE_HANGOVER_HOPS: usize = 150;
 /// Silky cosine fade-in length (samples @ 24 kHz = ~5.33 ms) when waking after >1.5 s silence.
 pub const WAKE_FADE_SAMPLES: usize = 128;
 
@@ -369,6 +378,7 @@ impl ConvNeXtStackState {
         input: &[f32],
         frame_idx: usize,
         cross_kv: Option<&PreprojectedSpeakerKv>,
+        cap_kv_to_sinks: bool,
         out: &mut [f32],
     ) {
         let c = weights.embed.out_channels;
@@ -388,6 +398,7 @@ impl ConvNeXtStackState {
                     sa,
                     &mut self.self_attn_caches[blk_idx],
                     phase,
+                    cap_kv_to_sinks,
                     &mut self.x_buf,
                     &mut self.norm_buf,
                     &mut self.qkv_buf,
@@ -472,6 +483,7 @@ fn run_self_attention(
     sa: &SelfAttentionWeights,
     cache: &mut SelfAttnPhaseCache,
     phase: usize,
+    cap_kv_to_sinks: bool,
     x: &mut [f32],
     norm_buf: &mut [f32],
     qkv_buf: &mut [f32],
@@ -497,10 +509,23 @@ fn run_self_attention(
         embed_dim,
     );
 
-    let write_slot = cache.write_pos[phase];
-    let new_len = (cache.lens[phase] + 1).min(cache.cap);
+    let eff_cap = if cap_kv_to_sinks {
+        PHONE_SELF_ATTN_SINKS.min(cache.cap)
+    } else {
+        cache.cap
+    };
+    let write_slot = cache.write_pos[phase].min(eff_cap - 1);
+    let new_len = (cache.lens[phase] + 1).min(eff_cap);
     cache.lens[phase] = new_len;
-    cache.write_pos[phase] = (write_slot + 1) % cache.cap;
+    let mut next_wp = write_slot + 1;
+    if cap_kv_to_sinks {
+        if next_wp >= eff_cap {
+            next_wp = eff_cap - 1;
+        }
+    } else if next_wp >= cache.cap {
+        next_wp = PHONE_SELF_ATTN_SINKS.min(cache.cap - 1);
+    }
+    cache.write_pos[phase] = next_wp;
 
     let cap = cache.cap;
     let k_phase = &mut cache.k_phases[phase];
@@ -736,6 +761,7 @@ impl PhoneBranchState {
         prep: &CpuPreparedWeights,
         hop_160: &[f32],
         frame_idx: usize,
+        cap_kv_to_sinks: bool,
         phone_out: &mut [f32; PHONE_CHANNELS],
     ) {
         self.in_buf_240.copy_within(IN_HOP_LENGTH..240, 0);
@@ -784,6 +810,7 @@ impl PhoneBranchState {
             &self.proj_norm,
             frame_idx,
             None,
+            cap_kv_to_sinks,
             &mut self.backbone_out,
         );
 
@@ -922,6 +949,7 @@ impl PitchBranchState {
             &self.if_h1,
             frame_idx,
             None,
+            false,
             &mut self.backbone_out,
         );
 
@@ -985,7 +1013,7 @@ pub struct CpuConverter {
     pf_out: [f32; 512],
     synth_out: [f32; OUT_HOP_LENGTH],
 
-    // Streaming counters & silence optimization state
+    // Streaming counters & silence / idle-noise KV hygiene state
     frame_idx: usize,
     vq_topk: usize,
     auto_formant_enabled: bool,
@@ -994,6 +1022,9 @@ pub struct CpuConverter {
     silent_hops: usize,
     in_deep_sleep: bool,
     wake_fade_pending: bool,
+    kv_noise_guard_enabled: bool,
+    idle_noise_hops: usize,
+    phone_kv_reset_pending: bool,
 }
 
 impl CpuConverter {
@@ -1062,6 +1093,9 @@ impl CpuConverter {
             silent_hops: 0,
             in_deep_sleep: false,
             wake_fade_pending: false,
+            kv_noise_guard_enabled: true,
+            idle_noise_hops: 0,
+            phone_kv_reset_pending: false,
         })
     }
 
@@ -1112,6 +1146,15 @@ impl CpuConverter {
         if !enabled {
             self.in_deep_sleep = false;
             self.silent_hops = 0;
+        }
+    }
+
+    /// Enables or disables idle room-noise `PhoneExtractor` KV-cache hygiene (enabled by default).
+    pub fn set_kv_noise_guard(&mut self, enabled: bool) {
+        self.kv_noise_guard_enabled = enabled;
+        if !enabled {
+            self.idle_noise_hops = 0;
+            self.phone_kv_reset_pending = false;
         }
     }
 
@@ -1174,18 +1217,17 @@ impl StreamingVoiceConverter for CpuConverter {
             )));
         }
 
+        // Compute hop RMS once for both deep-sleep silence and idle room-noise KV hygiene
+        let mut sq = 0.0f32;
+        for &s in input {
+            sq += s * s;
+        }
+        let hop_rms = (sq / (IN_HOP_LENGTH as f32)).sqrt();
+
         // --- Smart silence / inactivity optimization ---
         let mut gated_fade_out_hop = false;
         if self.silence_opt_enabled {
-            let is_silent = if params.silence_gate_active {
-                true
-            } else {
-                let mut sq = 0.0f32;
-                for &s in input {
-                    sq += s * s;
-                }
-                (sq / (IN_HOP_LENGTH as f32)).sqrt() < SILENCE_RMS_THRESHOLD
-            };
+            let is_silent = params.silence_gate_active || hop_rms < SILENCE_RMS_THRESHOLD;
 
             if is_silent {
                 self.silent_hops = self.silent_hops.saturating_add(1);
@@ -1201,6 +1243,8 @@ impl StreamingVoiceConverter for CpuConverter {
                         self.auto_pitch.reset_short_term_history();
                         self.synthesizer.clear_ola_buffers();
                         self.in_deep_sleep = true;
+                        self.idle_noise_hops = 0;
+                        self.phone_kv_reset_pending = false;
                     }
                     self.phone_branch.push_silence_hop(input);
                     self.pitch_branch.feature_extractor.push_silence_hop(input);
@@ -1221,6 +1265,44 @@ impl StreamingVoiceConverter for CpuConverter {
             }
         }
 
+        // --- Idle room-noise PhoneExtractor state hygiene (no audio gating!) ---
+        // Real microphones have -65..-54 dBFS idle room noise (> -80 dBFS deep-sleep floor).
+        // Because `FeatureProjection.norm` (`LayerNorm`) amplifies idle room noise to unit variance,
+        // sustained idle noise fills BOTH `PhoneExtractor`'s 20-layer ConvNeXt `dw_rings` (~3.2 s)
+        // AND `self_attn_caches` (10.24 s) with full-scale noise activations, garbling opening words.
+        // After >= 1.5 s of continuous low-energy noise, flush `phone_branch` once and feed clean
+        // digital zeros into `PhoneExtractor` (capping KV growth to the 4 clean silence sinks) so
+        // `PhoneExtractor` rests in its exact training-distribution leading-silence steady state.
+        // When speech resumes, NO onset reset shock occurs and all 252 speech KV slots are pristine!
+        let mut phone_idle_zero = false;
+        if self.kv_noise_guard_enabled {
+            let is_idle_noise = params.silence_gate_active || hop_rms < IDLE_NOISE_RMS_THRESHOLD;
+            if is_idle_noise {
+                self.idle_noise_hops = self.idle_noise_hops.saturating_add(1);
+                if self.idle_noise_hops >= IDLE_NOISE_HANGOVER_HOPS {
+                    if !self.phone_kv_reset_pending {
+                        self.phone_branch.reset();
+                        self.phone_kv_reset_pending = true;
+                    }
+                    phone_idle_zero = true;
+                }
+            } else {
+                if self.phone_kv_reset_pending {
+                    // Advance write_pos cleanly to slot `PHONE_SELF_ATTN_SINKS` so the 4 clean
+                    // silence attention sinks are preserved while speech fills slots `4..256`.
+                    for c in &mut self.phone_branch.backbone.self_attn_caches {
+                        for p in 0..4 {
+                            if c.lens[p] >= PHONE_SELF_ATTN_SINKS {
+                                c.write_pos[p] = PHONE_SELF_ATTN_SINKS.min(c.cap - 1);
+                            }
+                        }
+                    }
+                    self.phone_kv_reset_pending = false;
+                }
+                self.idle_noise_hops = 0;
+            }
+        }
+
         let spk = (params.speaker_id as usize).min(self.model.speaker_count().saturating_sub(1));
         self.speaker_kv.update_for_speaker(self.mode, &self.model, spk);
 
@@ -1230,6 +1312,8 @@ impl StreamingVoiceConverter for CpuConverter {
         let frame_idx = self.frame_idx;
 
         // --- Phase A: PhoneExtractor || PitchEstimator in parallel ---
+        const ZERO_HOP: [f32; IN_HOP_LENGTH] = [0.0; IN_HOP_LENGTH];
+        let phone_in: &[f32] = if phone_idle_zero { &ZERO_HOP } else { input };
         let phone_branch = &mut self.phone_branch;
         let pitch_branch = &mut self.pitch_branch;
         let phone_raw = &mut self.phone_raw;
@@ -1237,7 +1321,15 @@ impl StreamingVoiceConverter for CpuConverter {
 
         let ((), energy) = self.pool.join(
             || {
-                phone_branch.step(mode, model, prep, input, frame_idx, phone_raw);
+                phone_branch.step(
+                    mode,
+                    model,
+                    prep,
+                    phone_in,
+                    frame_idx,
+                    phone_idle_zero,
+                    phone_raw,
+                );
             },
             || pitch_branch.step(mode, model, prep, input, frame_idx, pitch_logits),
         );
@@ -1383,6 +1475,7 @@ impl StreamingVoiceConverter for CpuConverter {
             &self.cond_x,
             frame_idx,
             Some(&self.speaker_kv),
+            false,
             &mut self.prenet_out,
         );
 
@@ -1409,6 +1502,7 @@ impl StreamingVoiceConverter for CpuConverter {
                     prenet_out,
                     frame_idx,
                     None,
+                    false,
                     ir_hidden,
                 );
                 silu_inplace(mode, ir_hidden);
@@ -1430,6 +1524,7 @@ impl StreamingVoiceConverter for CpuConverter {
                     prenet_out,
                     frame_idx,
                     None,
+                    false,
                     ap_hidden,
                 );
                 silu_inplace(mode, ap_hidden);
@@ -1450,6 +1545,7 @@ impl StreamingVoiceConverter for CpuConverter {
                     prenet_out,
                     frame_idx,
                     None,
+                    false,
                     pf_hidden,
                 );
                 silu_inplace(mode, pf_hidden);
@@ -1524,6 +1620,8 @@ impl StreamingVoiceConverter for CpuConverter {
         self.silent_hops = 0;
         self.in_deep_sleep = false;
         self.wake_fade_pending = false;
+        self.idle_noise_hops = 0;
+        self.phone_kv_reset_pending = false;
     }
 
     #[inline]

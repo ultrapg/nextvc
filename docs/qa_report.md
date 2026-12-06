@@ -260,3 +260,19 @@ Verified **100% offline** (zero PipeWire/PulseAudio/ALSA/vmic/hardware device ac
 | `zip_pure_female_marcus.wav` (English -> `Marcus #30`) | **`110.9 Hz`** (`100.1–129.4`) | `2.50 dB` | `-93.8 dBFS` | **`0.000`** | `0` (`ratio 1.00`) | **PASS** — Natural, warm male baritone |
 
 - **Full-Stack Offline 10 s German CPU vs GPU Parity (`480,000` samples)**: **`pearson = 0.99999934`**, **`SNR = 58.91 dB`**, **`spectral_convergence = 0.000369`** (`96.73 dB` English / `132.35 dB` German IR f32 parity in `nextvc-infer-gpu`).
+
+---
+
+## 17. Intelligibility & Streaming Fidelity Overhaul — Strictly Offline Release ZIP Verification (`55/55` Offline Unit Tests)
+
+Verified **100% offline** (zero PipeWire/PulseAudio/ALSA/vmic/hardware device access) on `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`, `sha256sum -c SHA256SUMS.txt` `OK` for all 5 files) after fixing all 4 PyTorch-verified intelligibility root causes while preserving exact `7fb1e80` voice timbre/pitch (`cap=256, sinks=4` KV preservation, `-52 dBFS` idle room-noise `PhoneExtractor` KV hygiene, `best_band_val >= 0.45/0.60 && energy > -1.25` voicing gate, boost-only noise-frozen quiet-mic lift, `conv_cushion = 480`, and `config_version = 2` legacy `conversion_strength` migration):
+
+| Offline Stress / Regression Case (Unpacked ZIP Binary) | Median F0 (`p10–p90`) | HNR | Silence Floor | Octave Jump Rate | Boundary Clicks / Ratio | Multimodal Listening Verdict |
+|--------------------------------------------------------|-----------------------|-----|---------------|------------------|-------------------------|------------------------------|
+| `long_15s_second_half.wav` (`7.5–15 s`, past `5.12 s` & `10.24 s` wrap) | **`195.1 Hz`** (`177.2–229.7`) | `4.22 dB` | `-59.4 dBFS` | `0.008` | `0` (`ratio 0.96`) | **PASS** — Zero wraparound degradation or misspoken words |
+| `idle6s_speech_part.wav` (after `6 s` of `-55 dBFS` room noise) | **`193.4 Hz`** (`173.1–233.3`) | `4.34 dB` | `-79.1 dBFS` | `0.003` | `0` (`ratio 0.92`) | **PASS** — Crystal-clear opening words, zero KV-poisoning garble |
+| `quiet_m38db_de_claire.wav` (`-38 dBFS` quiet headset mic) | **`193.7 Hz`** (`173.0–230.9`) | `4.42 dB` | `-78.4 dBFS` | `0.011` | `0` (`ratio 1.06`) | **PASS** — Smooth boost-only lift (`-27.1 dBFS`), crisp consonants, zero pumping |
+| `reg_de_claire_cpu.wav` / `reg_jabra_de_claire.wav` | **`193.5 / 193.6 Hz`** | `4.35 / 4.20 dB` | `-64.9 / -68.5 dBFS` | `0.003 / 0.003` | `0` (`ratio 0.96 / 1.05`) | **PASS** — Exact grounded German Claire timbre preserved |
+| `reg_en_claire.wav` / `reg_female_marcus.wav` | **`195.6 / 110.5 Hz`** | `2.37 / 2.34 dB` | `-85.4 / -88.2 dBFS` | **`0.000 / 0.000`** | `0` (`ratio 1.00 / 1.00`) | **PASS** — Natural conversational English Claire & Marcus preserved |
+
+- **Full-Stack Offline 10 s German CPU vs GPU Parity (`480,000` samples)**: **`pearson = 0.99999905`**, **`SNR = 57.10 dB`**, **`spectral_convergence = 0.000445`**.

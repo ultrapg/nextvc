@@ -23,12 +23,16 @@ pub struct SampledPitch {
     pub quantized_pitch: usize,
     /// Fundamental frequency in Hz (`55.0 * 2^(quantized_pitch / 96)`).
     pub f0_hz: f32,
-    /// Unvoiced frame probability (`softmax(logits)[0]`).
+    /// Unvoiced frame probability (`softmax(logits)[0]`; identically `0.0` in Beatrice `104_3`,
+    /// preserved verbatim for `WaveformGenerator` `pfeat[1]` parity).
     pub unvoiced_proba: f32,
     /// Relative probability of half-pitch octave error.
     pub half_pitch_proba: f32,
     /// Relative probability of double-pitch octave error.
     pub double_pitch_proba: f32,
+    /// 4-bin probability mass of the winning pitch band (`0.0..=1.0`).
+    /// High (`~0.6–1.0`) on voiced vowels, low (`~0.03–0.35`) on unvoiced consonants/whispers.
+    pub voiced_confidence: f32,
 }
 
 /// Decodes `PitchEstimator` 448-bin logits into raw (unshifted) quantized pitch, F0,
@@ -98,6 +102,7 @@ pub fn decode_raw_pitch(logits: &[f32; PITCH_BINS]) -> SampledPitch {
         unvoiced_proba,
         half_pitch_proba,
         double_pitch_proba,
+        voiced_confidence: best_band_val.clamp(0.0, 1.0),
     }
 }
 
@@ -156,6 +161,15 @@ pub const M2F_SOFT_CEILING_BINS: f32 = (59.5 - 33.0) * 8.0; // 212.0
 pub const M2F_SOFT_CEILING_SPAN_BINS: f32 = 16.0;
 /// Gentle intonation scaling factor (`0.85x`) around speaker median on upward cross-gender shifts (`> +5 st`).
 pub const M2F_INTONATION_SCALE: f32 = 0.85;
+/// Minimum 4-bin winning pitch-band probability mass (`best_band_val`) to treat a frame as voiced
+/// for octave-jump stabilization and F0 micro-jitter smoothing (since `104_3` `probs[0]` is `0.0`).
+pub const VOICED_CONF_STABILIZE_MIN: f32 = 0.45;
+/// Minimum 4-bin winning pitch-band probability mass (`best_band_val`) to update the speaker
+/// voiced-pitch median histogram (excludes unvoiced consonants, plosives, and whispers).
+pub const VOICED_CONF_HIST_MIN: f32 = 0.60;
+/// Minimum cosine-windowed log10 frame energy for voiced pitch tracking and stabilization
+/// (excludes quiet room-hum pauses while keeping `-46 dBFS` quiet speech active).
+pub const VOICED_ENERGY_MIN: f32 = -1.25;
 
 #[derive(Debug, Clone)]
 pub struct AutoPitchTracker {
@@ -292,8 +306,14 @@ impl AutoPitchTracker {
     }
 
     /// Zero-latency 1-frame causal octave-jump stabilizer + light sustained-vowel F0 micro-jitter smoothing.
+    /// Gates on BOTH `voiced_confidence >= VOICED_CONF_STABILIZE_MIN` (`0.45`) and
+    /// `energy > VOICED_ENERGY_MIN` (`-1.25`) so unvoiced consonants, whispers, and room-hum pauses
+    /// never hold stale vowel pitch or trigger false octave-jump locks.
     pub fn stabilize_raw_pitch(&mut self, raw: SampledPitch, energy: f32) -> SampledPitch {
-        if raw.unvoiced_proba >= 0.55 || energy <= -1.45 {
+        if raw.unvoiced_proba >= 0.55
+            || raw.voiced_confidence < VOICED_CONF_STABILIZE_MIN
+            || energy <= VOICED_ENERGY_MIN
+        {
             self.pending_jump_frames = 0;
             self.prev_voiced_cont_bins = None;
             return raw;
@@ -336,10 +356,16 @@ impl AutoPitchTracker {
 
     /// Updates the running voiced-pitch median and returns the effective baseline shift
     /// in semitones (`auto_shift` clamped to `[-12.0, +11.0]` + manual offset).
+    ///
+    /// Gates histogram updates on BOTH `voiced_confidence >= VOICED_CONF_HIST_MIN` (`0.60`) and
+    /// `energy > VOICED_ENERGY_MIN` (`-1.25`) so unvoiced consonants and quiet room-hum pauses
+    /// never pollute the speaker pitch baseline.
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_effective_shift_semitones(
         &mut self,
         raw_q_pitch: usize,
         unvoiced_proba: f32,
+        voiced_confidence: f32,
         energy: f32,
         target_avg_pitch_midi: f32,
         manual_pitch_semitones: f32,
@@ -347,7 +373,11 @@ impl AutoPitchTracker {
     ) -> f32 {
         let raw_f = raw_q_pitch as f32;
         if self.hist_total == 0 {
-            if unvoiced_proba < 0.40 && energy > -1.40 && (32..=320).contains(&raw_q_pitch) {
+            if unvoiced_proba < 0.40
+                && voiced_confidence >= VOICED_CONF_HIST_MIN
+                && energy > VOICED_ENERGY_MIN
+                && (32..=320).contains(&raw_q_pitch)
+            {
                 if let Some(seed) = self.pending_seed_q {
                     if (raw_f - seed).abs() <= 16.0 {
                         self.push_hist_bin(seed.round() as usize);
@@ -363,7 +393,8 @@ impl AutoPitchTracker {
                 self.pending_seed_q = None;
             }
         } else if unvoiced_proba < 0.25
-            && energy > -1.45
+            && voiced_confidence >= VOICED_CONF_HIST_MIN
+            && energy > VOICED_ENERGY_MIN
             && (PITCH_HIST_MIN_BIN..PITCH_HIST_MIN_BIN + PITCH_HIST_LEN).contains(&raw_q_pitch)
         {
             self.push_hist_bin(raw_q_pitch);
@@ -406,14 +437,21 @@ impl AutoPitchTracker {
     ) -> SampledPitch {
         let raw = self.stabilize_raw_pitch(decode_raw_pitch(logits), energy);
         // Guard median histogram against octave-ambiguous frames
-        let eff_unvoiced = if raw.half_pitch_proba > 0.30 || raw.double_pitch_proba > 0.30 {
+        let octave_ambiguous = raw.half_pitch_proba > 0.30 || raw.double_pitch_proba > 0.30;
+        let eff_unvoiced = if octave_ambiguous {
             1.0
         } else {
             raw.unvoiced_proba
         };
+        let eff_conf = if octave_ambiguous {
+            0.0
+        } else {
+            raw.voiced_confidence
+        };
         let eff_shift = self.compute_effective_shift_semitones(
             raw.quantized_pitch,
             eff_unvoiced,
+            eff_conf,
             energy,
             target_avg_pitch_midi,
             params.pitch_semitones,

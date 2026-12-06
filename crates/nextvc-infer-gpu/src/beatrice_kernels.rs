@@ -35,7 +35,7 @@ pub struct OpParams {
     pub flags: u32,
 }
 
-/// Dynamic per-hop runtime control uniform (64 bytes, updated once per 10ms hop).
+/// Dynamic per-hop runtime control uniform (80 bytes, updated once per 10ms hop).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
 pub struct HopControl {
@@ -55,6 +55,10 @@ pub struct HopControl {
     pub resolved_f0_state: u32,
     pub target_avg_pitch_midi: f32,
     pub auto_pitch_state: u32,
+    pub kv_write_slot: u32,
+    pub kv_valid_len: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
 }
 
 /// High-performance packed-f16 WGSL compute shader suite for Beatrice v2 (`2.0.0-rc.0`).
@@ -104,6 +108,10 @@ struct HopControl {
     resolved_f0_state: u32,
     target_avg_pitch_midi: f32,
     auto_pitch_state: u32,
+    kv_write_slot: u32,
+    kv_valid_len: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(0) var<storage, read> weights_f16: array<u32>;
@@ -116,7 +124,7 @@ struct HopControl {
 @group(0) @binding(7) var<uniform> hop: HopControl;
 
 const NO_OFFSET: u32 = 4294967295u;
-const SELF_ATTN_KV_LEN: u32 = 128u;
+const SELF_ATTN_KV_LEN: u32 = 256u;
 const CROSS_ATTN_KV_LEN: u32 = 384u;
 const NUM_HEADS: u32 = 4u;
 const HEAD_DIM: u32 = 32u;
@@ -909,13 +917,14 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
 
         // 1. Zero-latency 1-frame causal octave-jump stabilizer + light voiced F0 micro-jitter smoothing
         //    Matches `AutoPitchTracker::stabilize_raw_pitch` bit-for-bit!
+        let voiced_conf = clamp(band_max, 0.0, 1.0);
         let ap_st = hop.auto_pitch_state;
         // Short-term history (4 floats right before ap_st, cleared on silence sleep):
         // [0]=prev_voiced_q, [1]=pending_jump, [2]=prev_voiced_cont_bins, [3]=pending_seed_q
         let og_st = ap_st - 4u;
         var q_stab = q_best_clamped;
         var cont_stab = raw_cont;
-        if (unvoiced_proba >= 0.55 || hop.energy_now <= -1.45) {
+        if (unvoiced_proba >= 0.55 || voiced_conf < 0.45 || hop.energy_now <= -1.25) {
             state[og_st + 1u] = 0.0;
             state[og_st + 2u] = 0.0;
         } else {
@@ -950,7 +959,9 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
         var hist_total = u32(state[ap_st + 1u] + 0.5);
         var pending_seed = state[og_st + 3u];
         let hist_base = ap_st + 3u;
-        let eff_unvoiced = select(unvoiced_proba, 1.0, half_proba > 0.30 || dbl_proba > 0.30);
+        let octave_amb = half_proba > 0.30 || dbl_proba > 0.30;
+        let eff_unvoiced = select(unvoiced_proba, 1.0, octave_amb);
+        let eff_conf = select(voiced_conf, 0.0, octave_amb);
         let raw_f = f32(q_stab);
 
         var push_count: u32 = 0u;
@@ -958,7 +969,7 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
         var push_b1: u32 = 0u;
 
         if (hist_total == 0u) {
-            if (eff_unvoiced < 0.40 && hop.energy_now > -1.40 && q_stab >= 32u && q_stab <= 320u) {
+            if (eff_unvoiced < 0.40 && eff_conf >= 0.60 && hop.energy_now > -1.25 && q_stab >= 32u && q_stab <= 320u) {
                 if (pending_seed >= 0.5) {
                     if (abs(raw_f - pending_seed) <= 16.0) {
                         push_b0 = u32(floor(pending_seed + 0.5));
@@ -974,7 +985,7 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
             } else {
                 pending_seed = 0.0;
             }
-        } else if (eff_unvoiced < 0.25 && hop.energy_now > -1.45 && q_stab >= 32u && q_stab < 352u) {
+        } else if (eff_unvoiced < 0.25 && eff_conf >= 0.60 && hop.energy_now > -1.25 && q_stab >= 32u && q_stab < 352u) {
             push_b0 = q_stab;
             push_count = 1u;
         }
@@ -1120,7 +1131,7 @@ fn elementwise_add_act(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ---------------------------------------------------------------------------
 var<workgroup> fsa_x: array<f32, 128>;
 var<workgroup> fsa_q: array<f32, 32>;
-var<workgroup> fsa_scores: array<f32, 128>;
+var<workgroup> fsa_scores: array<f32, 256>;
 var<workgroup> fsa_red: array<f32, 64>;
 
 @compute @workgroup_size(64, 1, 1)
@@ -1164,10 +1175,9 @@ fn fused_ln_inproj_self_attn_f16(
 
     // Per-head transposed [64, 96] weights -> 100% coalesced, ZERO reduction barriers!
     let phase = hop.frame_index & 3u;
-    let phase_step = hop.frame_index >> 2u;
-    let write_pos = phase_step & 127u;
-    let valid_len = min(phase_step + 1u, SELF_ATTN_KV_LEN);
-    let phase_base = p.state_offset + phase * 32768u;
+    let write_pos = hop.kv_write_slot;
+    let valid_len = hop.kv_valid_len;
+    let phase_base = p.state_offset + phase * 65536u;
     let write_kv_base = phase_base + write_pos * 256u + h * 64u;
     let h_w_base = (p.w_offset >> 1u) + h * (64u * 96u);
 
@@ -1201,9 +1211,9 @@ fn fused_ln_inproj_self_attn_f16(
     }
     workgroupBarrier();
 
-    // 3. Causal self-attention over 128-token ring KV cache
+    // 3. Causal self-attention over 256-token sink-preserving ring KV cache
     var local_max: f32 = -1e30;
-    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
         let tok = tid + s * 64u;
         var score: f32 = -1e30;
         if (tok < valid_len) {
@@ -1227,7 +1237,7 @@ fn fused_ln_inproj_self_attn_f16(
     let max_s = fsa_red[0];
 
     var local_sum: f32 = 0.0;
-    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
         let tok = tid + s * 64u;
         let w_u = select(0.0, exp(fsa_scores[tok] - max_s), tok < valid_len);
         fsa_scores[tok] = w_u;
@@ -1241,7 +1251,7 @@ fn fused_ln_inproj_self_attn_f16(
         workgroupBarrier();
     }
     let inv_sum = 1.0 / max(fsa_red[0], 1e-12);
-    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+    for (var s: u32 = 0u; s < 4u; s = s + 1u) {
         let tok = tid + s * 64u;
         fsa_scores[tok] = fsa_scores[tok] * inv_sum;
     }

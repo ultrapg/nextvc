@@ -3,7 +3,8 @@ use std::sync::Arc;
 use nextvc_core::{ConversionParams, NextVCError, Result, StreamingVoiceConverter};
 use nextvc_infer_cpu::{
     BeatriceModel, BeatriceSynthesizer, PitchFeatureExtractor, SimdMode, DEFAULT_VOICED_AP_SCALE,
-    SILENCE_HANGOVER_HOPS, WAKE_FADE_SAMPLES,
+    IDLE_NOISE_HANGOVER_HOPS, IDLE_NOISE_RMS_THRESHOLD, PHONE_SELF_ATTN_KV_LEN,
+    PHONE_SELF_ATTN_SINKS, SILENCE_HANGOVER_HOPS, WAKE_FADE_SAMPLES,
 };
 use wgpu::util::DeviceExt;
 
@@ -1027,12 +1028,17 @@ pub struct GpuBeatriceConverter {
     simd_mode: SimdMode,
     frame_index: u32,
 
-    // Smart silence sleep & voiced cleanliness state (matching nextvc-infer-cpu)
+    // Smart silence sleep, idle room-noise KV hygiene & voiced cleanliness state (matching nextvc-infer-cpu)
     silence_opt_enabled: bool,
+    kv_noise_guard_enabled: bool,
     voiced_ap_scale: f32,
     silent_hops: usize,
     in_deep_sleep: bool,
     wake_fade_pending: bool,
+    idle_noise_hops: usize,
+    phone_kv_reset_pending: bool,
+    phone_kv_lens: [u32; 4],
+    phone_kv_write_pos: [u32; 4],
 
     backend_label: String,
     vram_bytes: usize,
@@ -1223,10 +1229,15 @@ impl GpuBeatriceConverter {
             simd_mode: SimdMode::detect(false),
             frame_index: 0,
             silence_opt_enabled: true,
+            kv_noise_guard_enabled: true,
             voiced_ap_scale: DEFAULT_VOICED_AP_SCALE,
             silent_hops: 0,
             in_deep_sleep: false,
             wake_fade_pending: false,
+            idle_noise_hops: 0,
+            phone_kv_reset_pending: false,
+            phone_kv_lens: [0; 4],
+            phone_kv_write_pos: [0; 4],
             backend_label,
             vram_bytes,
         };
@@ -1264,6 +1275,15 @@ impl GpuBeatriceConverter {
         }
     }
 
+    /// Enables or disables idle room-noise `PhoneExtractor` KV hygiene (matching `CpuConverter::set_kv_noise_guard`).
+    pub fn set_kv_noise_guard(&mut self, enabled: bool) {
+        self.kv_noise_guard_enabled = enabled;
+        if !enabled {
+            self.idle_noise_hops = 0;
+            self.phone_kv_reset_pending = false;
+        }
+    }
+
     /// Sets voiced-only aperiodic noise scaling (`0.5..=1.0`, default [`DEFAULT_VOICED_AP_SCALE`])
     /// matching [`nextvc_infer_cpu::CpuConverter::set_voiced_ap_scale`].
     pub fn set_voiced_ap_scale(&mut self, scale: f32) {
@@ -1284,6 +1304,10 @@ impl GpuBeatriceConverter {
         self.silent_hops = 0;
         self.in_deep_sleep = false;
         self.wake_fade_pending = false;
+        self.idle_noise_hops = 0;
+        self.phone_kv_reset_pending = false;
+        self.phone_kv_lens = [0; 4];
+        self.phone_kv_write_pos = [0; 4];
         self.clear_gpu_state();
     }
 
@@ -1295,6 +1319,24 @@ impl GpuBeatriceConverter {
                 label: Some("beatrice-reset-state"),
             });
         encoder.clear_buffer(&self.state_buf, 0, None);
+        self.ctx.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Clears ONLY `PhoneExtractor` GPU state (`phone_embed_ring`, all 20 `phone_dw_rings`,
+    /// and all 20 `phone_kv_caches`), matching `PhoneBranchState::reset()` during idle room-noise
+    /// hygiene while leaving `PitchEstimator`, `WaveformGenerator`, and `AutoPitchTracker` 100% warm!
+    fn clear_gpu_phone_branch_state(&mut self) {
+        self.fe_prev_80.fill(0.0);
+        self.phone_kv_lens = [0; 4];
+        self.phone_kv_write_pos = [0; 4];
+        let phone_bytes = (self.state_offsets.pitch_embed_ring as u64) * 4;
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("beatrice-reset-phone-branch"),
+            });
+        encoder.clear_buffer(&self.state_buf, 0, Some(phone_bytes));
         self.ctx.queue.submit(Some(encoder.finish()));
     }
 
@@ -1355,10 +1397,24 @@ impl GpuBeatriceConverter {
         ap_out: &mut [f32; 240],
         pf_out: &mut [f32; 512],
     ) -> Result<f32> {
-        if input.len() != IN_HOP_SAMPLES {
+        self.run_neural_hop_with_phone_input(input, input, false, params, ir_out, ap_out, pf_out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_neural_hop_with_phone_input(
+        &mut self,
+        phone_input: &[f32],
+        pitch_input: &[f32],
+        cap_kv_to_sinks: bool,
+        params: &ConversionParams,
+        ir_out: &mut [f32; 512],
+        ap_out: &mut [f32; 240],
+        pf_out: &mut [f32; 512],
+    ) -> Result<f32> {
+        if phone_input.len() != IN_HOP_SAMPLES || pitch_input.len() != IN_HOP_SAMPLES {
             return Err(NextVCError::InvalidInput(format!(
                 "Expected {IN_HOP_SAMPLES} input samples, got {}",
-                input.len()
+                pitch_input.len()
             )));
         }
         if self.ctx.is_device_lost() {
@@ -1373,18 +1429,39 @@ impl GpuBeatriceConverter {
 
         // 1. Prepare 240-sample FeatureExtractor window + shared CPU PitchFeatureExtractor
         self.upload_staging[0..80].copy_from_slice(&self.fe_prev_80);
-        self.upload_staging[80..240].copy_from_slice(input);
-        self.fe_prev_80.copy_from_slice(&input[80..160]);
+        self.upload_staging[80..240].copy_from_slice(phone_input);
+        self.fe_prev_80.copy_from_slice(&phone_input[80..160]);
 
         let mut instfreq = [0.0f32; 192];
         let mut corr_diff = [0.0f32; 256];
-        let energy_now =
-            self.pitch_extractor
-                .process_hop(self.simd_mode, input, &mut instfreq, &mut corr_diff);
+        let energy_now = self.pitch_extractor.process_hop(
+            self.simd_mode,
+            pitch_input,
+            &mut instfreq,
+            &mut corr_diff,
+        );
         self.upload_staging[INPUT_INSTFREQ_OFF as usize..INPUT_INSTFREQ_OFF as usize + 192]
             .copy_from_slice(&instfreq);
         self.upload_staging[INPUT_CORR_OFF as usize..INPUT_CORR_OFF as usize + 256]
             .copy_from_slice(&corr_diff);
+
+        // Advance host-tracked sink-preserving KV indices matching `CpuConverter::run_self_attention`
+        let phase = (self.frame_index & 3) as usize;
+        let cap = PHONE_SELF_ATTN_KV_LEN as u32;
+        let sinks = (PHONE_SELF_ATTN_SINKS as u32).min(cap);
+        let eff_cap = if cap_kv_to_sinks { sinks } else { cap };
+        let kv_write_slot = self.phone_kv_write_pos[phase].min(eff_cap - 1);
+        let kv_valid_len = (self.phone_kv_lens[phase] + 1).min(eff_cap);
+        self.phone_kv_lens[phase] = kv_valid_len;
+        let mut next_wp = kv_write_slot + 1;
+        if cap_kv_to_sinks {
+            if next_wp >= eff_cap {
+                next_wp = eff_cap - 1;
+            }
+        } else if next_wp >= cap {
+            next_wp = sinks.min(cap - 1);
+        }
+        self.phone_kv_write_pos[phase] = next_wp;
 
         let has_vq = self
             .has_vq_per_speaker
@@ -1414,6 +1491,10 @@ impl GpuBeatriceConverter {
             resolved_f0_state: self.state_offsets.resolved_f0_hz,
             target_avg_pitch_midi,
             auto_pitch_state: self.state_offsets.auto_pitch_state,
+            kv_write_slot,
+            kv_valid_len,
+            _pad0: 0,
+            _pad1: 0,
         };
 
         // 2. Upload tiny per-hop inputs (64 B control + 2.75 KB features)
@@ -1537,19 +1618,18 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
             )));
         }
 
+        // Compute hop RMS once for both deep-sleep silence and idle room-noise KV hygiene
+        let mut sq = 0.0f32;
+        for &s in input {
+            sq += s * s;
+        }
+        let hop_rms = (sq / (IN_HOP_SAMPLES as f32)).sqrt();
+
         // Smart silence / inactivity optimization: stay 100% warm across 1.5 s conversational pauses,
         // then smoothly fade out and skip GPU submits during sustained silence!
         let mut gated_fade_out_hop = false;
         if self.silence_opt_enabled {
-            let is_silent = if params.silence_gate_active {
-                true
-            } else {
-                let mut sq = 0.0f32;
-                for &s in input {
-                    sq += s * s;
-                }
-                (sq / (IN_HOP_SAMPLES as f32)).sqrt() < SILENCE_RMS_THRESHOLD
-            };
+            let is_silent = params.silence_gate_active || hop_rms < SILENCE_RMS_THRESHOLD;
 
             if is_silent {
                 self.silent_hops = self.silent_hops.saturating_add(1);
@@ -1558,6 +1638,10 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
                         self.clear_gpu_neural_state_preserve_auto_pitch();
                         self.synthesizer.clear_ola_buffers();
                         self.in_deep_sleep = true;
+                        self.phone_kv_lens = [0; 4];
+                        self.phone_kv_write_pos = [0; 4];
+                        self.idle_noise_hops = 0;
+                        self.phone_kv_reset_pending = false;
                     }
                     self.fe_prev_80.copy_from_slice(&input[80..160]);
                     self.pitch_extractor.push_silence_hop(input);
@@ -1578,10 +1662,49 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
             }
         }
 
+        // Idle room-noise PhoneExtractor state hygiene (matching CpuConverter bit-for-bit, zero audio gating!)
+        let mut phone_idle_zero = false;
+        if self.kv_noise_guard_enabled {
+            let is_idle_noise = params.silence_gate_active || hop_rms < IDLE_NOISE_RMS_THRESHOLD;
+            if is_idle_noise {
+                self.idle_noise_hops = self.idle_noise_hops.saturating_add(1);
+                if self.idle_noise_hops >= IDLE_NOISE_HANGOVER_HOPS {
+                    if !self.phone_kv_reset_pending {
+                        self.clear_gpu_phone_branch_state();
+                        self.phone_kv_reset_pending = true;
+                    }
+                    phone_idle_zero = true;
+                }
+            } else {
+                if self.phone_kv_reset_pending {
+                    let sinks = (PHONE_SELF_ATTN_SINKS as u32)
+                        .min((PHONE_SELF_ATTN_KV_LEN as u32) - 1);
+                    for p in 0..4 {
+                        if self.phone_kv_lens[p] >= PHONE_SELF_ATTN_SINKS as u32 {
+                            self.phone_kv_write_pos[p] = sinks;
+                        }
+                    }
+                    self.phone_kv_reset_pending = false;
+                }
+                self.idle_noise_hops = 0;
+            }
+        }
+
+        const ZERO_HOP: [f32; IN_HOP_SAMPLES] = [0.0; IN_HOP_SAMPLES];
+        let phone_in: &[f32] = if phone_idle_zero { &ZERO_HOP } else { input };
+
         let mut ir = [0.0f32; 512];
         let mut ap = [0.0f32; 240];
         let mut pf = [0.0f32; 512];
-        let f0_hz = self.run_neural_hop(input, params, &mut ir, &mut ap, &mut pf)?;
+        let f0_hz = self.run_neural_hop_with_phone_input(
+            phone_in,
+            input,
+            phone_idle_zero,
+            params,
+            &mut ir,
+            &mut ap,
+            &mut pf,
+        )?;
 
         // Suppress residual vocoder aperiodic hiss only on the final fade-out hop into deep sleep,
         // keeping natural breath and consonant tails untouched across normal conversational pauses.
@@ -1624,6 +1747,10 @@ impl StreamingVoiceConverter for GpuBeatriceConverter {
         self.silent_hops = 0;
         self.in_deep_sleep = false;
         self.wake_fade_pending = false;
+        self.idle_noise_hops = 0;
+        self.phone_kv_reset_pending = false;
+        self.phone_kv_lens = [0; 4];
+        self.phone_kv_write_pos = [0; 4];
         self.clear_gpu_state();
     }
 

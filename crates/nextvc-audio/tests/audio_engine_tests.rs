@@ -1203,22 +1203,22 @@ fn test_high_pass_filter_strips_rumble_and_preserves_voice() {
 fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
     let mut agc = VocalAutoLeveler::new(48_000);
 
-    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts toward -21 dBFS (up to +10 dB max)
-    let quiet_amp = db_to_linear(-30.0) * std::f32::consts::SQRT_2;
-    let quiet_speech = generate_sine(300.0, 48_000, 144_000, quiet_amp);
+    // 1. Quiet speech (-40 dBFS RMS) with gate_open = true -> gently boosts toward -22 dBFS (up to +14 dB max)
+    let quiet_amp = db_to_linear(-40.0) * std::f32::consts::SQRT_2;
+    let quiet_speech = generate_sine(300.0, 48_000, 192_000, quiet_amp);
     let mut leveled = quiet_speech.clone();
     for chunk in leveled.chunks_mut(480) {
         agc.process_in_place(chunk, true);
     }
     let gain_after_quiet_db = 20.0 * agc.current_gain().log10();
     assert!(
-        gain_after_quiet_db > 5.0 && gain_after_quiet_db <= 10.05,
-        "Expected gentle boost in (5, 10] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
+        gain_after_quiet_db > 10.0 && gain_after_quiet_db <= 14.05,
+        "Expected gentle boost in (10, 14] dB for -40 dBFS speech, got {gain_after_quiet_db:.2} dB"
     );
 
     // 2. Gate closes -> gain MUST stay strictly frozen during quiet room noise (zero noise pumping!)
     let frozen_gain = agc.current_gain();
-    let mut room_noise = generate_sine(150.0, 48_000, 48_000, db_to_linear(-45.0));
+    let mut room_noise = generate_sine(150.0, 48_000, 48_000, db_to_linear(-58.0));
     for chunk in room_noise.chunks_mut(480) {
         agc.process_in_place(chunk, false);
         assert_eq!(
@@ -1228,28 +1228,28 @@ fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
         );
     }
 
-    // 2b. Even when Noise Gate is OFF (`gate_open == true`), quiet room noise (< -42 dBFS)
+    // 2b. Even when Noise Gate is OFF (`gate_open == true`), quiet room noise (< -54 dBFS)
     //     MUST keep gain strictly frozen so pauses never amplify background room hiss!
-    let mut room_noise_ungated = generate_sine(150.0, 48_000, 48_000, db_to_linear(-48.0));
+    let mut room_noise_ungated = generate_sine(150.0, 48_000, 48_000, db_to_linear(-58.0));
     for chunk in room_noise_ungated.chunks_mut(480) {
         agc.process_in_place(chunk, true);
         assert_eq!(
             agc.current_gain(),
             frozen_gain,
-            "VocalAutoLeveler MUST stay strictly frozen on < -42 dBFS room noise even with gate_open == true!"
+            "VocalAutoLeveler MUST stay strictly frozen on < -54 dBFS room noise even with gate_open == true!"
         );
     }
 
-    // 3. Hot close-mic speech (-6 dBFS RMS) with gate_open = true -> gently cuts toward -6 dB
-    let loud_amp = db_to_linear(-6.0) * std::f32::consts::SQRT_2;
-    let mut loud_speech = generate_sine(300.0, 48_000, 96_000, loud_amp);
+    // 3. Normal/loud speech (-18 dBFS RMS) -> smoothly returns to exact 1.0x (0 dB) boost-only unity!
+    let loud_amp = db_to_linear(-18.0) * std::f32::consts::SQRT_2;
+    let mut loud_speech = generate_sine(300.0, 48_000, 192_000, loud_amp);
     for chunk in loud_speech.chunks_mut(480) {
         agc.process_in_place(chunk, true);
     }
-    let gain_after_loud_db = 20.0 * agc.current_gain().log10();
     assert!(
-        gain_after_loud_db < -3.0 && gain_after_loud_db >= -6.05,
-        "Expected gentle cut in [-6, -3) dB for hot speech, got {gain_after_loud_db:.2} dB"
+        (agc.current_gain() - 1.0).abs() < 0.05,
+        "Boost-only leveler must return to ~1.0x unity on normal speech, got {}",
+        agc.current_gain()
     );
 }
 

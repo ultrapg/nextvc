@@ -12,9 +12,14 @@ use crate::model::{VoiceId, VoiceSettings};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Current persisted configuration schema version.
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
 /// Complete persisted user configuration for NextVC.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub config_version: u32,
     pub selected_voice: Option<VoiceId>,
     #[serde(default)]
     pub voice_settings: BTreeMap<VoiceId, VoiceSettings>,
@@ -28,11 +33,36 @@ pub struct AppConfig {
     pub preferences: AppPreferences,
 }
 
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            config_version: CURRENT_CONFIG_VERSION,
+            selected_voice: None,
+            voice_settings: BTreeMap::new(),
+            audio: AudioConfig::default(),
+            backend: BackendKind::default(),
+            cpu: CpuConfig::default(),
+            preferences: AppPreferences::default(),
+        }
+    }
+}
+
 impl AppConfig {
     /// Loads configuration from `path`, returning `AppConfig::default()` if the file does not exist.
     pub fn load_from(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {
-            Ok(contents) => Ok(serde_json::from_str(&contents)?),
+            Ok(contents) => {
+                let mut cfg: Self = serde_json::from_str(&contents)?;
+                if cfg.config_version < CURRENT_CONFIG_VERSION {
+                    for settings in cfg.voice_settings.values_mut() {
+                        if settings.conversion_strength >= 0.99 {
+                            settings.conversion_strength = 0.0;
+                        }
+                    }
+                    cfg.config_version = CURRENT_CONFIG_VERSION;
+                }
+                Ok(cfg)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(NextVCError::Io(err)),
         }
@@ -174,6 +204,75 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "stray temp files: {leftovers:?}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_config_v0_migrates_conversion_strength_to_zero() {
+        let dir = unique_temp_dir("migrate_v0");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let legacy_json = r#"{
+  "selected_voice": "claire",
+  "voice_settings": {
+    "claire": {
+      "custom_name": null,
+      "favorite": true,
+      "auto_pitch": true,
+      "pitch_semitones": 0.0,
+      "formant_shift": 0.0,
+      "conversion_strength": 1.0,
+      "input_gain_db": 0.0,
+      "output_gain_db": 0.0,
+      "speaker_id": 0
+    },
+    "elena": {
+      "custom_name": null,
+      "favorite": false,
+      "auto_pitch": true,
+      "pitch_semitones": 0.0,
+      "formant_shift": 0.0,
+      "conversion_strength": 0.45,
+      "input_gain_db": 0.0,
+      "output_gain_db": 0.0,
+      "speaker_id": 0
+    }
+  }
+}"#;
+        fs::write(&path, legacy_json).unwrap();
+        let loaded = AppConfig::load_from(&path).expect("load legacy config");
+        assert_eq!(loaded.config_version, CURRENT_CONFIG_VERSION);
+        assert_eq!(
+            loaded.voice_settings[&VoiceId::new("claire")].conversion_strength,
+            0.0
+        );
+        assert_eq!(
+            loaded.voice_settings[&VoiceId::new("elena")].conversion_strength,
+            0.45
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_config_preserves_explicit_conversion_strength_one() {
+        let dir = unique_temp_dir("preserve_v2");
+        let path = dir.join("config.json");
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.config_version, CURRENT_CONFIG_VERSION);
+        cfg.voice_settings.insert(
+            VoiceId::new("claire"),
+            VoiceSettings {
+                conversion_strength: 1.0,
+                ..VoiceSettings::default()
+            },
+        );
+        cfg.save_to(&path).unwrap();
+        let loaded = AppConfig::load_from(&path).unwrap();
+        assert_eq!(loaded.config_version, CURRENT_CONFIG_VERSION);
+        assert_eq!(
+            loaded.voice_settings[&VoiceId::new("claire")].conversion_strength,
+            1.0
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

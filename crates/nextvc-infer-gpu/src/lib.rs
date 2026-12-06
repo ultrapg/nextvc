@@ -398,6 +398,93 @@ mod tests {
     }
 
     #[test]
+    fn idle_room_noise_kv_hygiene_and_past_512_kv_cpu_vs_gpu_parity() {
+        let voice_dir = Path::new("/home/marvin/Dokumente/nextvc/assets/voices/claire");
+        let speech_wav = Path::new("/home/marvin/Dokumente/nextvc/qa/fixtures/german_male_speech_16k.wav");
+        if !voice_dir.exists() || !speech_wav.exists() {
+            return;
+        }
+
+        let model = Arc::new(BeatriceModel::load_from_path(voice_dir).expect("load claire"));
+        let mut cpu = CpuConverter::new(Arc::clone(&model), CpuConfig::default()).expect("cpu");
+        let mut gpu = GpuBeatriceConverter::from_model(0, Arc::clone(&model)).expect("gpu");
+        cpu.reset_with_seed(0x55AA_33CC_11EE_7799);
+        gpu.reset_with_seed(0x55AA_33CC_11EE_7799);
+
+        let speech = load_wav_mono_f32(speech_wav);
+        let params = ConversionParams::default(); // auto_pitch=true, VQ=0%
+
+        // 1. 170 hops (1.7 s) of -55 dBFS idle room noise (triggers PhoneExtractor KV hygiene at hop 150)
+        //    followed by 60 hops of real German speech: verifies exact CPU-vs-GPU parity across
+        //    idle flush -> sink capping -> active speech onset!
+        let mut cpu_speech = Vec::with_capacity(60 * OUT_HOP_SAMPLES);
+        let mut gpu_speech = Vec::with_capacity(60 * OUT_HOP_SAMPLES);
+        let mut rng: u32 = 0x1234_5678;
+        for h in 0..230usize {
+            let mut hop_in = [0.0f32; IN_HOP_SAMPLES];
+            if h < 170 {
+                for s in &mut hop_in {
+                    rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let u = ((rng >> 8) as f32) * (1.0 / 16_777_216.0) - 0.5;
+                    *s = u * 0.005; // ~-55 dBFS room noise (> -80 dBFS deep-sleep, < -52 dBFS idle guard)
+                }
+            } else {
+                let off = 4000 + (h - 170) * IN_HOP_SAMPLES;
+                hop_in.copy_from_slice(&speech[off..off + IN_HOP_SAMPLES]);
+            }
+            let mut out_cpu = [0.0f32; OUT_HOP_SAMPLES];
+            let mut out_gpu = [0.0f32; OUT_HOP_SAMPLES];
+            cpu.process_hop(&hop_in, &params, &mut out_cpu).unwrap();
+            gpu.process_hop(&hop_in, &params, &mut out_gpu).unwrap();
+            if h >= 170 {
+                cpu_speech.extend_from_slice(&out_cpu);
+                gpu_speech.extend_from_slice(&out_gpu);
+            }
+        }
+        let (max_abs, snr_db, cos_sim) = compute_parity_metrics(&cpu_speech, &gpu_speech);
+        println!(
+            "Idle -55dBFS room-noise KV hygiene -> German speech CPU vs GPU parity (60 speech hops): max_abs={max_abs:.6}, SNR={snr_db:.2} dB, cos={cos_sim:.6}"
+        );
+        assert!(cos_sim > 0.99999, "Idle KV hygiene CPU vs GPU cosine_sim too low: {cos_sim}");
+        assert!(snr_db > 65.0, "Idle KV hygiene CPU vs GPU SNR too low: {snr_db:.2} dB");
+        assert!(max_abs < 5e-4, "Idle KV hygiene CPU vs GPU max_abs too high: {max_abs}");
+
+        // 2. Verify long-stream > 5.12 s (540 hops, past old 128-token/512-frame wraparound) on real speech
+        cpu.reset_with_seed(0x9988_7766_5544_3322);
+        gpu.reset_with_seed(0x9988_7766_5544_3322);
+        cpu.set_silence_optimization(false);
+        gpu.set_silence_optimization(false);
+        cpu.set_kv_noise_guard(false);
+        gpu.set_kv_noise_guard(false);
+        let manual_params = ConversionParams {
+            auto_pitch: false,
+            pitch_semitones: 6.0,
+            conversion_strength: 0.0,
+            ..Default::default()
+        };
+        let mut cpu_tail = Vec::with_capacity(40 * OUT_HOP_SAMPLES);
+        let mut gpu_tail = Vec::with_capacity(40 * OUT_HOP_SAMPLES);
+        for h in 0..540usize {
+            let off = (h * IN_HOP_SAMPLES) % (speech.len() - IN_HOP_SAMPLES);
+            let hop_in = &speech[off..off + IN_HOP_SAMPLES];
+            let mut out_cpu = [0.0f32; OUT_HOP_SAMPLES];
+            let mut out_gpu = [0.0f32; OUT_HOP_SAMPLES];
+            cpu.process_hop(hop_in, &manual_params, &mut out_cpu).unwrap();
+            gpu.process_hop(hop_in, &manual_params, &mut out_gpu).unwrap();
+            if h >= 500 {
+                cpu_tail.extend_from_slice(&out_cpu);
+                gpu_tail.extend_from_slice(&out_gpu);
+            }
+        }
+        let (t_max, t_snr, t_cos) = compute_parity_metrics(&cpu_tail, &gpu_tail);
+        println!(
+            "Long-stream past 5.12s (hops 500..540, cap=256 sinks=4) CPU vs GPU parity: max_abs={t_max:.6}, SNR={t_snr:.2} dB, cos={t_cos:.6}"
+        );
+        assert!(t_cos > 0.99999, "Long-stream KV CPU vs GPU cosine_sim too low: {t_cos}");
+        assert!(t_snr > 65.0, "Long-stream KV CPU vs GPU SNR too low: {t_snr:.2} dB");
+    }
+
+    #[test]
     fn create_converter_auto_cpu_and_manual_gpu_paths() {
         let model = Arc::new(BeatriceModel::synthetic_for_testing(2));
         let hop_in = [0.05f32; IN_HOP_SAMPLES];

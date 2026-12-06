@@ -804,6 +804,7 @@ pub fn demo_snapshot(theme: ThemeMode) -> UiSnapshot {
     );
 
     let config = AppConfig {
+        config_version: 2,
         selected_voice: Some(VoiceId::new("elena")),
         voice_settings,
         audio: AudioConfig {

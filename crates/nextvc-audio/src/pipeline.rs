@@ -128,7 +128,7 @@ impl AudioPipeline {
                 config.noise_gate_threshold_db,
             ),
             auto_leveler: VocalAutoLeveler::new(INTERNAL_SAMPLE_RATE),
-            auto_leveler_enabled: false,
+            auto_leveler_enabled: true,
             post_polish: PostVocoderPolish::new(INTERNAL_SAMPLE_RATE),
             crossfade: CrossfadeController::new(INTERNAL_SAMPLE_RATE, initial_mode),
             output_gain: GainSmoother::new(INTERNAL_SAMPLE_RATE, 10.0, config.output_gain_db),
@@ -162,7 +162,7 @@ impl AudioPipeline {
             model_out_48k_scratch: Vec::with_capacity(16_384),
             conv_out_fifo: vec![0.0; 32_768],
             conv_out_fifo_len: 0,
-            conv_cushion_samples: 240, // 5 ms cushion at 48 kHz
+            conv_cushion_samples: INTERNAL_BLOCK_SAMPLES, // 1 full hop (10 ms @ 48 kHz) prevents fractional 44.1k slips
             conv_primed: false,
             last_conv_sample: 0.0,
             conv_in_underrun: false,
@@ -258,7 +258,7 @@ impl AudioPipeline {
 
         self.model_in_fifo_len = 0;
         self.conv_out_fifo_len = 0;
-        self.conv_cushion_samples = 240; // 5 ms anti-jitter cushion at 48 kHz
+        self.conv_cushion_samples = INTERNAL_BLOCK_SAMPLES; // 1 full hop (10 ms @ 48 kHz) prevents fractional 44.1k slips
         self.conv_primed = false;
         self.last_conv_sample = 0.0;
         self.conv_in_underrun = false;
