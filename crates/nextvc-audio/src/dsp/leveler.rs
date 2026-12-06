@@ -32,12 +32,12 @@ pub struct VocalAutoLeveler {
 impl VocalAutoLeveler {
     /// Target RMS in dBFS matching Beatrice v2 training distribution (-18 dBFS).
     pub const TARGET_RMS_DB: f32 = -18.0;
-    /// Maximum gentle boost (+9 dB).
-    pub const MAX_BOOST_DB: f32 = 9.0;
+    /// Maximum gentle boost (+14 dB) so quiet headsets (-52 dBFS) lift cleanly into Beatrice's sweet spot.
+    pub const MAX_BOOST_DB: f32 = 14.0;
     /// Maximum gentle cut (-6 dB) to keep hot close-mic speech from saturating features.
     pub const MAX_CUT_DB: f32 = -6.0;
-    /// Minimum block RMS (-48 dBFS) required to treat a block as active speech.
-    pub const MIN_ACTIVE_RMS_DB: f32 = -48.0;
+    /// Minimum block RMS (-60 dBFS) required to treat a block as active speech (always frozen when `!gate_open`).
+    pub const MIN_ACTIVE_RMS_DB: f32 = -60.0;
 
     pub fn new(sample_rate: u32) -> Self {
         let sr = sample_rate.max(8000) as f32;
@@ -51,9 +51,9 @@ impl VocalAutoLeveler {
             speech_rms: target_rms,
             current_gain: 1.0,
             target_gain: 1.0,
-            rms_alpha_sec: 0.25,    // 250 ms slow speech RMS tracker
+            rms_alpha_sec: 0.20,    // 200 ms speech RMS tracker
             attack_tau_sec: 0.10,   // 100 ms smooth cut when speech gets loud
-            release_tau_sec: 0.45,  // 450 ms gentle boost when speech is quiet
+            release_tau_sec: 0.25,  // 250 ms responsive gentle boost for quiet headsets
         }
     }
 

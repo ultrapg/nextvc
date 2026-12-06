@@ -278,8 +278,13 @@ fn show_voice_card(
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let pitch = settings.map(|s| s.pitch_semitones).unwrap_or(0.0);
+                let auto_p = settings.map(|s| s.auto_pitch).unwrap_or(true);
                 let strength = settings.map(|s| s.conversion_strength).unwrap_or(1.0);
-                let pitch_label = if pitch.abs() < 0.05 {
+                let pitch_label = if auto_p && pitch.abs() < 0.05 {
+                    "Auto Pitch".to_owned()
+                } else if auto_p {
+                    format!("Auto {pitch:+.1} st")
+                } else if pitch.abs() < 0.05 {
                     "0.0 st".to_owned()
                 } else {
                     format!("{pitch:+.1} st")
@@ -471,9 +476,9 @@ fn show_voice_inspector(
             });
         });
 
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         ui.separator();
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // Auto Pitch Matching toggle
         let ap_label_w = (ui.available_width() - 52.0).max(120.0);
@@ -490,7 +495,7 @@ fn show_voice_inspector(
                     );
                     ui.label(
                         RichText::new("Matches your pitch to this voice's natural range.")
-                            .size(11.0)
+                            .size(10.5)
                             .color(palette.text_muted),
                     );
                 },
@@ -502,7 +507,7 @@ fn show_voice_inspector(
             });
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // Pitch shift (-12.0 to +12.0 st) with 0.0 detent
         let pitch_label = if settings.auto_pitch {
@@ -570,7 +575,7 @@ fn show_voice_inspector(
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(8.0);
 
         // Formant shift (-1.0 to +1.0)
         if widgets::slider_with_reset(
@@ -589,7 +594,7 @@ fn show_voice_inspector(
             modified = true;
         }
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // Conversion strength (0% to 100%)
         let mut strength_pct = settings.conversion_strength * 100.0;
@@ -607,9 +612,9 @@ fn show_voice_inspector(
             modified = true;
         }
 
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         ui.separator();
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         // Speaker ID selector for multi-speaker models
         ui.horizontal(|ui| {

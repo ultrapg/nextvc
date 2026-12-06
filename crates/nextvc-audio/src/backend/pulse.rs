@@ -360,7 +360,7 @@ impl PulseAudioStreams {
         }
 
         // 1. Capture stream (Hardware Microphone -> capture_prod)
-        let capture_stream = open_capture_stream(
+        let capture_stream = match open_capture_stream(
             &mainloop,
             &context,
             capture_spec,
@@ -368,8 +368,7 @@ impl PulseAudioStreams {
             capture_period_ms,
             capture_prod,
             Arc::clone(&health),
-        );
-        let capture_stream = match capture_stream {
+        ) {
             Ok(s) => Some(s),
             Err(e) => {
                 mainloop.borrow_mut().unlock();

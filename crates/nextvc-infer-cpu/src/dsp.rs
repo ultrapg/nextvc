@@ -167,7 +167,7 @@ impl AutoPitchTracker {
     /// `double_pitch_proba > 0.20`), holds the previous coherent bin for 1 frame. If the
     /// leap persists for 2 consecutive frames, accepts it immediately.
     pub fn stabilize_raw_pitch(&mut self, raw: SampledPitch, energy: f32) -> SampledPitch {
-        if raw.unvoiced_proba >= 0.55 || energy <= -1.25 {
+        if raw.unvoiced_proba >= 0.55 || energy <= -1.45 {
             self.pending_jump_frames = 0;
             return raw;
         }
@@ -202,8 +202,9 @@ impl AutoPitchTracker {
         manual_pitch_semitones: f32,
         auto_pitch_enabled: bool,
     ) -> f32 {
-        // Only update baseline on confidently voiced, audible speech in human F0 range (~69..740 Hz)
-        if unvoiced_proba < 0.25 && energy > -1.0 && (32..=360).contains(&raw_q_pitch) {
+        // Only update baseline on confidently voiced, audible speech in human F0 range (~69..740 Hz).
+        // `energy > -1.45` stays strictly above the `-1.50` silence floor while tracking quiet mics (~-52 dBFS).
+        if unvoiced_proba < 0.25 && energy > -1.45 && (32..=360).contains(&raw_q_pitch) {
             let raw_f = raw_q_pitch as f32;
             if self.voiced_frames == 0 {
                 self.src_pitch_bins_ema = raw_f;

@@ -903,31 +903,44 @@ fn open_streams_with_fallback(
         ((INTERNAL_SAMPLE_RATE as usize * (playback_target_ms as usize + 24)) / 1000)
             .min(rb_cap / 2);
 
-    let (cap_prod, cap_cons) = rtrb::RingBuffer::<f32>::new(rb_cap);
-    let (mut vm_prod, vm_cons) = rtrb::RingBuffer::<f32>::new(rb_cap);
-    prefill_silence(&mut vm_prod, prefill_samples);
-    let (mon_prod, mon_cons) = if config.monitor_enabled {
-        let (mut p, c) = rtrb::RingBuffer::<f32>::new(rb_cap);
-        prefill_silence(&mut p, prefill_samples);
-        (Some(p), Some(c))
+    // Try PipeWire / PulseAudio native backend first.
+    // If an explicitly saved input/monitor device ID is stale (e.g. unplugged USB mic),
+    // retry cleanly with physical default (`None`) on PulseAudio BEFORE ever falling back
+    // to ALSA `cpal` (so `NextVCVirtualSink` stays connected!).
+    let pulse_attempts: [(Option<&str>, Option<&str>); 2] = [
+        (config.input_device.as_deref(), config.monitor_device.as_deref()),
+        (None, None),
+    ];
+    let max_attempts = if config.input_device.is_some() || config.monitor_device.is_some() {
+        2
     } else {
-        (None, None)
+        1
     };
 
-    // Try PipeWire / PulseAudio native backend first
-    match PulseAudioStreams::start(
-        config.input_device.as_deref(),
-        virtual_mic_sink,
-        config.monitor_device.as_deref(),
-        config.monitor_enabled,
-        capture_period_ms,
-        playback_target_ms,
-        cap_prod,
-        vm_cons,
-        mon_cons,
-        Arc::clone(&telemetry.health),
-    ) {
-        Ok(streams) => {
+    for &(in_dev, mon_dev) in &pulse_attempts[..max_attempts] {
+        let (cap_prod, cap_cons) = rtrb::RingBuffer::<f32>::new(rb_cap);
+        let (mut vm_prod, vm_cons) = rtrb::RingBuffer::<f32>::new(rb_cap);
+        prefill_silence(&mut vm_prod, prefill_samples);
+        let (mon_prod, mon_cons) = if config.monitor_enabled {
+            let (mut p, c) = rtrb::RingBuffer::<f32>::new(rb_cap);
+            prefill_silence(&mut p, prefill_samples);
+            (Some(p), Some(c))
+        } else {
+            (None, None)
+        };
+
+        if let Ok(streams) = PulseAudioStreams::start(
+            in_dev,
+            virtual_mic_sink,
+            mon_dev,
+            config.monitor_enabled,
+            capture_period_ms,
+            playback_target_ms,
+            cap_prod,
+            vm_cons,
+            mon_cons,
+            Arc::clone(&telemetry.health),
+        ) {
             let sr = streams.sample_rate();
             if let Ok(mut g) = telemetry.io_backend.write() {
                 *g = Some(AudioBackendType::PulseAudio);
@@ -941,9 +954,6 @@ fn open_streams_with_fallback(
                 io_buffer_latency_ms: (capture_period_ms + playback_target_ms) as f32,
             }));
             return Some(ActiveBackendStreams::Pulse(streams));
-        }
-        Err(_) => {
-            // Fall through to ALSA (`cpal`) fallback
         }
     }
 

@@ -12,9 +12,9 @@ pub use app::{
     ScreenshotPlan, ScreenshotStep,
 };
 pub use state::{
-    apply_demo_command, demo_snapshot, should_wake_for_metrics, AudioDeviceOption,
-    MeterBallistics, MeterChannelState, NavSection, ToastLevel, UiBridge, UiHandle,
-    UiNotification, UiSnapshot, VoiceFilter,
+    active_input_device_label, apply_demo_command, demo_snapshot, is_input_silent_while_converting,
+    should_wake_for_metrics, AudioDeviceOption, MeterBallistics, MeterChannelState, NavSection,
+    ToastLevel, UiBridge, UiHandle, UiNotification, UiSnapshot, VoiceFilter,
 };
 pub use theme::{apply_theme, detect_linux_fallback_theme, resolve_theme, ResolvedTheme, StudioPalette};
 
@@ -301,5 +301,38 @@ mod tests {
         handle.request_show_window();
         assert!(bridge.is_window_visible());
         assert!(handle.is_window_visible());
+    }
+
+    #[test]
+    fn active_input_label_and_silent_hint_predicate() {
+        let mut snap = demo_snapshot(ThemeMode::Dark);
+        assert_eq!(
+            active_input_device_label(&snap),
+            "USB Studio Condenser Mic (Default)"
+        );
+        snap.config.audio.input_device = None;
+        assert_eq!(
+            active_input_device_label(&snap),
+            "USB Studio Condenser Mic (Default)"
+        );
+
+        assert!(is_input_silent_while_converting(
+            &EngineStatus::Converting,
+            true,
+            -60.0,
+            -60.0
+        ));
+        assert!(!is_input_silent_while_converting(
+            &EngineStatus::Converting,
+            true,
+            -25.0,
+            -60.0
+        ));
+        assert!(!is_input_silent_while_converting(
+            &EngineStatus::Bypassed,
+            false,
+            -60.0,
+            -60.0
+        ));
     }
 }

@@ -38,11 +38,19 @@ nextvc --convert-wav input.wav output.wav --voice claire --pitch 0.0 --formant 0
 - **Direct Shared Library Dependencies (`ldd target/release/nextvc`)**:
   - `libpulse.so.0`, `libasound.so.2`, `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` (with `egui`/`wgpu` dynamically loading X11/Wayland/EGL/Vulkan at runtime).
 
-## Building from Source
+## Building from Source & Creating a Release ZIP
 
 ```bash
 CARGO_TARGET_DIR=./target CARGO_BUILD_JOBS=2 cargo build --release --bin nextvc
 ```
+
+To build a portable GitHub Release archive (`dist/nextvc-v<version>-linux-x86_64.zip` with `SHA256SUMS.txt`):
+
+```bash
+./scripts/package-release.sh
+```
+
+Or download the prebuilt `nextvc-v*-linux-x86_64.zip` from the **GitHub Releases** page, unzip it, and run `./nextvc`. Pushing a `v*` tag (or triggering the **Release** workflow manually) automatically builds and attaches the release ZIP via `.github/workflows/release.yml`.
 
 ## Workspace Crates
 

@@ -157,9 +157,27 @@ Evaluated on clean speech (`male_speech_48k.wav`, `female_speech_48k.wav`) and r
 
 Verified directly on the final rebranded workspace `/home/marvin/Dokumente/nextvc/` and stripped binary `/home/marvin/Dokumente/nextvc/target/release/nextvc` (`nextvc 0.2.0`, `37 MB`):
 
-- **Clean Rebrand & Deduplicated Assets**: `0` `openwave` remnants across `crates/`, `README.md`, `MODELS_LICENSE.md`, `THIRD_PARTY_NOTICES.md`, and `assets/voices/manifest.json`; `assets/voices/` deduplicated to **`20 MB`** (`assets/voices/shared/`).
+- **Clean Rebrand & Deduplicated Assets**: `0` legacy-name remnants across `crates/`, `scripts/`, `.github/`, `README.md`, `MODELS_LICENSE.md`, `THIRD_PARTY_NOTICES.md`, `docs/`, and `assets/voices/manifest.json`; `assets/voices/` deduplicated to **`20 MB`** (`assets/voices/shared/`).
 - **Workspace Tests & CLI Self-Test**: `72 / 72` workspace tests passing (0 warnings); `nextvc --version` (`nextvc 0.2.0`), `--list-voices` (4 bundled voices), and `--self-test` (`CPU (AVX2+FMA+F16C) (2T)`, 1 Vulkan GPU) all passed.
 - **Live PipeWire Virtual Microphone (`"NextVC Virtual Microphone"`)**: Verified live creation (`NextVCVirtualMic`, `Description: NextVC Virtual Microphone`, `float32le 2ch 48000Hz`), `@DEFAULT_SINK@`/`@DEFAULT_SOURCE@` unchanged before/during/after, and **0 leftover NextVC sources or sinks** after `SIGTERM`.
 - **System Tray Disabled by Default**: Live DBus inspection confirmed **0 NextVC `StatusNotifierItem`** registered by default.
 - **Live End-to-End Speech Conversion (`nextvc_live_male_to_claire.wav`, `voice_settings: {}`, `auto_pitch = true`, `pitch = 0.0`)**:
   - `peak = -5.23 dBFS`, `rms = -27.54 dBFS`, `silence_floor = -120.0 dBFS`, **`0` clicks** (`hop_boundary_ratio = 0.917`), **`0` clipping**, **`0` NaNs**, automatic F0 shift **`+16.12 st`** (`74.96 Hz -> 190.21 Hz`), audited by ear (`read_file`) as crisp, natural, studio-clean female speech.
+
+---
+
+## 11. GitHub Release ZIP & Quiet-Mic Final Verification (`75/75` Workspace Tests)
+
+Verified directly on the unpacked release archive `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`):
+
+- **Archive Integrity**: Unpacked cleanly (`nextvc` `-rwxr-xr-x`, `README.md`, `LICENSE`, `MODELS_LICENSE.md`, `THIRD_PARTY_NOTICES.md`, `SHA256SUMS.txt`); `sha256sum -c SHA256SUMS.txt` passed `OK` for all 5 files; `./nextvc --version` (`nextvc 0.2.0`) and `./nextvc --self-test` (`4` voices + `1` Vulkan GPU) passed.
+- **100% Consistent Naming**: `0` legacy-name matches across the entire repository (`crates/`, `scripts/`, `.github/`, `README.md`, `MODELS_LICENSE.md`, `THIRD_PARTY_NOTICES.md`, `docs/`, `assets/voices/manifest.json`).
+- **Quiet-Mic (`-52 dBFS`) & Normal (`-20 dBFS`) Conversion on Unpacked ZIP Binary**:
+  - Normal `-20 dBFS` -> `Elena`: `peak = -0.10 dBFS`, `rms = -19.30 dBFS`, `active_speech = 0.523`, `F0 = 189.76 Hz`, `0` clicks, `0` clipping.
+  - Very Quiet `-52 dBFS` -> `Elena`: `peak = -18.73 dBFS`, `rms = -39.23 dBFS` (`+3.35 dB` lift), `active_speech = 0.265` (nearly 2x improvement over pre-fix `0.145`), `F0 = 189.89 Hz`, `0` clicks, `0` clipping.
+- **Live PipeWire E2E on Unpacked ZIP Binary (`-52 dBFS` -> `Elena`, `monitor_enabled = true`, `system_tray_enabled = false`)**:
+  - `NextVCVirtualMic`: `peak = -19.03 dBFS`, `rms = -40.94 dBFS`, `F0 = 189.10 Hz`, `0` clicks, `0` clipping — verified clean and intelligible by ear (`read_file`).
+  - `Monitor`: `peak = -19.03 dBFS`, `rms = -40.94 dBFS`, `F0 = 189.16 Hz`, `0` clicks, `0` clipping — exact match to Virtual Mic.
+  - **DBus System Tray**: `0` NextVC `StatusNotifierItem` registered by default.
+  - **Teardown**: `0` leftover NextVC PipeWire sources or sinks after `SIGTERM`.
+- **Workspace Test Suite**: **75 / 75 passing** across all 8 crates (`nextvc-audio`: 21, `nextvc-ui`: 11, `nextvc-infer-cpu`: 10, `nextvc-app`: 10, `nextvc-linux`: 9, `nextvc-infer-gpu`: 7, `nextvc-qa`: 5, `nextvc-core`: 2).

@@ -192,8 +192,8 @@ fn test_noise_gate_hysteresis_and_silence_hint() {
     gate.process_in_place(&mut consonant);
     assert!(gate.is_open(), "Hysteresis band must prevent gate chattering");
 
-    // 4. Drop back to silence for 400 ms -> closes smoothly after hold+release
-    let mut silence = vec![0.0_f32; 19_200];
+    // 4. Drop back to silence for 550 ms -> closes smoothly after 160 ms hold + release + 80 ms delay
+    let mut silence = vec![0.0_f32; 26_400];
     gate.process_in_place(&mut silence);
     assert!(!gate.is_open());
     assert!(gate.silence_gate_active());
@@ -1138,7 +1138,7 @@ fn test_high_pass_filter_strips_rumble_and_preserves_voice() {
 fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
     let mut agc = VocalAutoLeveler::new(48_000);
 
-    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts up to max +9 dB
+    // 1. Quiet speech (-30 dBFS RMS) with gate_open = true -> gently boosts toward -18 dBFS (up to +14 dB max)
     let quiet_amp = db_to_linear(-30.0) * std::f32::consts::SQRT_2;
     let quiet_speech = generate_sine(300.0, 48_000, 96_000, quiet_amp);
     let mut leveled = quiet_speech.clone();
@@ -1147,8 +1147,8 @@ fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
     }
     let gain_after_quiet_db = 20.0 * agc.current_gain().log10();
     assert!(
-        gain_after_quiet_db > 5.0 && gain_after_quiet_db <= 9.05,
-        "Expected gentle boost in (5, 9] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
+        gain_after_quiet_db > 8.0 && gain_after_quiet_db <= 14.05,
+        "Expected gentle boost in (8, 14] dB for -30 dBFS speech, got {gain_after_quiet_db:.2} dB"
     );
 
     // 2. Gate closes -> gain MUST stay strictly frozen during quiet room noise (zero noise pumping!)
@@ -1219,17 +1219,273 @@ fn test_post_vocoder_polish_eq_and_latency_safe_dehiss() {
         polish.current_expander_gain()
     );
 
-    // 4. Sustained silence (>250 ms) on -50 dBFS residual vocoder hiss -> strongly attenuated!
-    let mut hiss = generate_sine(5000.0, 48_000, 14_400, db_to_linear(-50.0));
-    let hiss_in_rms = measure_rms(&hiss[9600..]);
+    // 4. Sustained silence (>300 ms) on -55 dBFS residual vocoder hiss -> strongly attenuated!
+    let mut hiss = generate_sine(5000.0, 48_000, 19_200, db_to_linear(-55.0));
+    let hiss_in_rms = measure_rms(&hiss[14_400..]);
     polish.process_in_place(&mut hiss, false, true);
-    let hiss_out_rms = measure_rms(&hiss[9600..]);
+    let hiss_out_rms = measure_rms(&hiss[14_400..]);
     let hiss_atten_db = 20.0 * (hiss_out_rms / hiss_in_rms).log10();
     assert!(
         hiss_atten_db < -18.0,
         "Expected residual vocoder hiss attenuation < -18 dB in silence, got {hiss_atten_db:.2} dB"
     );
 }
+
+#[test]
+fn test_very_quiet_mic_m52db_speech_preservation_and_silence_gating() {
+    // Load real speech fixture and scale it to -52 dBFS RMS (very quiet headset mic)
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../qa/fixtures/male_speech_48k.wav");
+    let raw_speech: Vec<f32> = if let Ok(mut reader) = hound::WavReader::open(&fixture_path) {
+        let spec = reader.spec();
+        match spec.sample_format {
+            hound::SampleFormat::Int => reader
+                .samples::<i16>()
+                .take(48_000 * 3)
+                .filter_map(|s| s.ok())
+                .map(|s| s as f32 / 32768.0)
+                .collect(),
+            hound::SampleFormat::Float => reader
+                .samples::<f32>()
+                .take(48_000 * 3)
+                .filter_map(|s| s.ok())
+                .collect(),
+        }
+    } else {
+        generate_sine(220.0, 48_000, 48_000 * 2, 0.2)
+    };
+
+    let raw_rms = measure_rms(&raw_speech).max(1e-6);
+    let target_rms = db_to_linear(-52.0);
+    let scale = target_rms / raw_rms;
+    let quiet_speech: Vec<f32> = raw_speech.iter().map(|&s| s * scale).collect();
+
+    let cfg = AudioConfig {
+        noise_suppression: !cfg!(debug_assertions),
+        noise_gate_enabled: true,
+        noise_gate_threshold_db: -55.0,
+        conversion_enabled: true,
+        ..AudioConfig::default()
+    };
+
+    let res = process_buffer_for_qa(
+        &quiet_speech,
+        48_000,
+        48_000,
+        &cfg,
+        &ConversionParams::default(),
+        Some(Box::new(MockBeatriceConverter::new(0.0))),
+    )
+    .expect("quiet mic qa");
+
+    assert_eq!(res.non_finite_count, 0);
+    // Measure fraction of 20 ms frames with audible speech (> -58 dBFS RMS)
+    let active_in = quiet_speech
+        .chunks(960)
+        .filter(|c| linear_to_db(measure_rms(c)) > -58.0)
+        .count();
+    let active_out = res
+        .output
+        .chunks(960)
+        .filter(|c| linear_to_db(measure_rms(c)) > -58.0)
+        .count();
+    let out_rms_db = linear_to_db(measure_rms(&res.output));
+    println!(
+        "Very quiet (-52 dBFS) speech preservation: active_in={active_in}, active_out={active_out}, out_rms={out_rms_db:.1} dBFS, peak={:.1} dBFS",
+        linear_to_db(res.peak_abs)
+    );
+    assert!(
+        active_out * 10 >= active_in * 7,
+        "Very quiet -52 dBFS speech was chopped too aggressively: active_in={active_in}, active_out={active_out}"
+    );
+    assert!(
+        out_rms_db > -48.0,
+        "Expected AGC to lift -52 dBFS quiet speech above -48 dBFS, got {out_rms_db:.1} dBFS"
+    );
+}
+
+#[test]
+fn test_live_pipewire_runtime_monitor_toggle_and_4voice_switching() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let Some(in_sink) = TempNullSinkGuard::create("nvc_rt_in_sink") else {
+        return;
+    };
+    let Some(in_src) = TempRemapSourceGuard::create("nvc_rt_in_sink.monitor", "nvc_rt_in_src")
+    else {
+        return;
+    };
+    let Some(vm_sink) = TempNullSinkGuard::create("nvc_rt_vm_sink") else {
+        return;
+    };
+    let Some(vm_src) = TempRemapSourceGuard::create("nvc_rt_vm_sink.monitor", "nvc_rt_vm_src")
+    else {
+        return;
+    };
+    let Some(mon_sink) = TempNullSinkGuard::create("nvc_rt_mon_sink") else {
+        return;
+    };
+    let Some(mon_src) = TempRemapSourceGuard::create("nvc_rt_mon_sink.monitor", "nvc_rt_mon_src")
+    else {
+        return;
+    };
+    std::thread::sleep(Duration::from_millis(120));
+
+    // Start with monitor_enabled = false (matching user config)
+    let mut cfg = AudioConfig {
+        input_device: Some(in_src.source_name.clone()),
+        monitor_device: Some(mon_sink.sink_name.clone()),
+        monitor_enabled: false,
+        conversion_enabled: true,
+        noise_suppression: !cfg!(debug_assertions),
+        noise_gate_enabled: true,
+        noise_gate_threshold_db: -55.0,
+        buffer_preset: PerformancePreset::Quality,
+        ..AudioConfig::default()
+    };
+
+    let mut engine = AudioEngine::start(AudioEngineOptions {
+        audio_config: cfg.clone(),
+        virtual_mic_sink: Some(vm_sink.sink_name.clone()),
+        virtual_mic_display_name: "NextVC RT Test Mic".into(),
+        start_audio_io: true,
+        ..AudioEngineOptions::default()
+    })
+    .expect("rt engine start");
+
+    // Switch through all 4 voices live while toggling Monitor ON at runtime!
+    for (idx, name) in ["Claire", "Elena", "Marcus", "Liam"].iter().enumerate() {
+        let freq = 350.0 + idx as f32 * 80.0;
+        engine
+            .switch_model(*name, Box::new(move || Ok(Box::new(MockBeatriceConverter::new(freq)))))
+            .expect("switch voice");
+        let dl = Instant::now() + Duration::from_secs(2);
+        while engine.status() != EngineStatus::Converting {
+            assert!(Instant::now() < dl, "Switch to {name} timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if idx == 1 {
+            // Enable Monitor dynamically at runtime!
+            cfg.monitor_enabled = true;
+            engine.update_audio_config(cfg.clone()).expect("enable monitor");
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+
+    // Record BOTH Virtual Mic AND Monitor simultaneously while playing 0.8s speech-band tone
+    let vm_rec_path = std::env::temp_dir().join("nvc_rt_vm.raw");
+    let mon_rec_path = std::env::temp_dir().join("nvc_rt_mon.raw");
+    let _ = std::fs::remove_file(&vm_rec_path);
+    let _ = std::fs::remove_file(&mon_rec_path);
+
+    let vm_file = std::fs::File::create(&vm_rec_path).unwrap();
+    let mon_file = std::fs::File::create(&mon_rec_path).unwrap();
+
+    let Ok(mut vm_rec) = Command::new("pacat")
+        .args([
+            "--record",
+            "--raw",
+            "--latency-msec=20",
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "-d",
+            &vm_src.source_name,
+        ])
+        .stdout(Stdio::from(vm_file))
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        engine.shutdown();
+        return;
+    };
+
+    let Ok(mut mon_rec) = Command::new("pacat")
+        .args([
+            "--record",
+            "--raw",
+            "--latency-msec=20",
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "-d",
+            &mon_src.source_name,
+        ])
+        .stdout(Stdio::from(mon_file))
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        let _ = vm_rec.kill();
+        let _ = vm_rec.wait();
+        engine.shutdown();
+        return;
+    };
+
+    let pcm_in = generate_sine(240.0, 48_000, 38_400, 0.25);
+    if let Ok(mut player) = Command::new("pacat")
+        .args([
+            "--playback",
+            "--raw",
+            "--latency-msec=20",
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "-d",
+            &in_sink.sink_name,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = player.stdin.take() {
+            let mut bytes = Vec::with_capacity(pcm_in.len() * 4);
+            for s in &pcm_in {
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            let _ = stdin.write_all(&bytes);
+        }
+        let _ = player.wait();
+    }
+    std::thread::sleep(Duration::from_millis(120));
+
+    let _ = vm_rec.kill();
+    let _ = vm_rec.wait();
+    let _ = mon_rec.kill();
+    let _ = mon_rec.wait();
+    engine.shutdown();
+
+    let parse_raw = |p: &std::path::Path| -> Vec<f32> {
+        let b = std::fs::read(p).unwrap_or_default();
+        let _ = std::fs::remove_file(p);
+        b.chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    };
+
+    let vm_pcm = parse_raw(&vm_rec_path);
+    let mon_pcm = parse_raw(&mon_rec_path);
+    let vm_peak = vm_pcm.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    let mon_peak = mon_pcm.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    println!(
+        "Runtime Monitor Toggle + 4-Voice Switch: vm_peak={:.4} ({:.1} dBFS), mon_peak={:.4} ({:.1} dBFS)",
+        vm_peak,
+        linear_to_db(vm_peak),
+        mon_peak,
+        linear_to_db(mon_peak)
+    );
+    assert!(vm_peak > 0.05, "Virtual mic had no output after 4-voice switch + monitor toggle");
+    assert!(mon_peak > 0.05, "Monitor sink had no output after runtime toggle ON");
+
+    drop(mon_src);
+    drop(mon_sink);
+    drop(vm_src);
+    drop(vm_sink);
+    drop(in_src);
+    drop(in_sink);
+}
+
 
 
 

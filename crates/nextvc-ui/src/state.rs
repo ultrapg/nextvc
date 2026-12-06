@@ -190,6 +190,36 @@ pub fn should_wake_for_metrics(
         || prev.virtual_mic_active != next.virtual_mic_active
 }
 
+/// Resolves a concise human-readable label for the currently selected input microphone.
+pub fn active_input_device_label(snapshot: &UiSnapshot) -> String {
+    if let Some(id) = snapshot.config.audio.input_device.as_deref() {
+        if let Some(dev) = snapshot.input_devices.iter().find(|d| d.id == id) {
+            return dev.name.clone();
+        }
+        return id.to_owned();
+    }
+    if let Some(dev) = snapshot.input_devices.iter().find(|d| d.is_default) {
+        return dev.name.clone();
+    }
+    if let Some(dev) = snapshot.input_devices.first() {
+        return dev.name.clone();
+    }
+    "System Default Input".to_owned()
+}
+
+/// Returns `true` when conversion is active but the microphone input is completely silent.
+pub fn is_input_silent_while_converting(
+    status: &EngineStatus,
+    conversion_enabled: bool,
+    input_peak_db: f32,
+    meter_peak_db: f32,
+) -> bool {
+    conversion_enabled
+        && matches!(status, EngineStatus::Converting | EngineStatus::Ready)
+        && input_peak_db <= -58.0
+        && meter_peak_db <= -58.0
+}
+
 /// Shared state container synchronized between the application engine/tray and `NextVCApp`.
 #[derive(Clone)]
 pub struct UiHandle {

@@ -258,7 +258,7 @@ pub fn show(
                             );
                             ui.label(
                                 RichText::new(
-                                    "Show an NextVC status icon in your desktop panel (disabled by default).",
+                                    "Show a NextVC status icon in your desktop panel (disabled by default).",
                                 )
                                 .size(11.5)
                                 .color(palette.text_secondary),

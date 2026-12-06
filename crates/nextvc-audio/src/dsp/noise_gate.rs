@@ -1,9 +1,9 @@
 use crate::dsp::db_to_linear;
 
 /// Hysteresis offset below open threshold (in dB) to prevent chattering on quiet consonants.
-const HYSTERESIS_DB: f32 = 4.0;
+const HYSTERESIS_DB: f32 = 5.0;
 /// Minimum sustained closed duration (ms) before signaling `silence_gate_active` to inference.
-const SILENCE_INFERENCE_DELAY_MS: f32 = 30.0;
+const SILENCE_INFERENCE_DELAY_MS: f32 = 80.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateState {
@@ -63,7 +63,7 @@ impl NoiseGate {
             } else {
                 GateState::Open
             },
-            hold_samples: (0.080 * sr).round() as usize, // 80 ms hold
+            hold_samples: (0.160 * sr).round() as usize, // 160 ms hold bridges inter-syllable pauses on quiet mics
             hold_counter: 0,
             closed_samples: 0,
             silence_delay_samples: ((SILENCE_INFERENCE_DELAY_MS / 1000.0) * sr).round() as usize,

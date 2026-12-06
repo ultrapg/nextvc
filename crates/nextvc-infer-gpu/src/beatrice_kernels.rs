@@ -897,7 +897,7 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
         let ap_st = hop.auto_pitch_state;
         let og_st = ap_st - 2u;
         var q_stab = q_best;
-        if (unvoiced_proba >= 0.55 || hop.energy_now <= -1.25) {
+        if (unvoiced_proba >= 0.55 || hop.energy_now <= -1.45) {
             state[og_st + 1u] = 0.0;
         } else {
             let prev_q_f = state[og_st];
@@ -924,7 +924,7 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
         var vframes = state[ap_st + 1u];
         let eff_unvoiced = select(unvoiced_proba, 1.0, half_proba > 0.30 || dbl_proba > 0.30);
 
-        if (eff_unvoiced < 0.25 && hop.energy_now > -1.0 && q_stab >= 32u && q_stab <= 360u) {
+        if (eff_unvoiced < 0.25 && hop.energy_now > -1.45 && q_stab >= 32u && q_stab <= 360u) {
             let raw_f = f32(q_stab);
             if (vframes < 0.5) {
                 ema = raw_f;

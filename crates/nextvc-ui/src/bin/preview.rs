@@ -10,6 +10,7 @@ fn main() -> eframe::Result<()> {
     let mut theme = ThemeMode::Dark;
     let mut section = NavSection::Voices;
     let mut capture_dir: Option<PathBuf> = None;
+    let mut initial_size = [1180.0_f32, 740.0_f32];
 
     let mut i = 1;
     while i < args.len() {
@@ -31,6 +32,14 @@ fn main() -> eframe::Result<()> {
                     "settings" => NavSection::Settings,
                     _ => NavSection::Voices,
                 };
+            }
+            "--size" if i + 1 < args.len() => {
+                i += 1;
+                if let Some((w, h)) = args[i].split_once('x') {
+                    if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                        initial_size = [w, h];
+                    }
+                }
             }
             "--capture-all" if i + 1 < args.len() => {
                 i += 1;
@@ -93,6 +102,7 @@ fn main() -> eframe::Result<()> {
     run_native(
         bridge,
         LaunchOptions {
+            initial_size,
             initial_section: section,
             screenshot_plan,
             ..LaunchOptions::default()

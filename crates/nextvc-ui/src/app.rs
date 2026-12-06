@@ -1,4 +1,7 @@
-use crate::state::{MeterBallistics, NavSection, ToastLevel, UiBridge, UiNotification, UiSnapshot};
+use crate::state::{
+    active_input_device_label, is_input_silent_while_converting, MeterBallistics, NavSection,
+    ToastLevel, UiBridge, UiNotification, UiSnapshot,
+};
 use crate::theme::{self, ResolvedTheme, StudioPalette};
 use crate::views::{self, models::ModelsViewState, settings::SettingsViewState, voices::VoicesViewState};
 use crate::widgets;
@@ -143,6 +146,7 @@ pub struct NextVCApp {
     last_show_seq: u64,
     seen_toast_ids: HashMap<u64, Instant>,
     active_toasts: Vec<ActiveToast>,
+    silent_since: Option<Instant>,
     screenshot_runner: Option<ScreenshotRunner>,
 }
 
@@ -181,6 +185,7 @@ impl NextVCApp {
             last_show_seq: snap.window_show_seq,
             seen_toast_ids: HashMap::new(),
             active_toasts: Vec::new(),
+            silent_since: None,
             screenshot_runner,
         }
     }
@@ -303,7 +308,8 @@ impl NextVCApp {
                     ui.add_space(4.0);
                 }
 
-                // Bottom sidebar status card
+                // Bottom sidebar status card (Active Input Mic + Virtual Mic + Monitor + Backend)
+                let active_mic = active_input_device_label(snapshot);
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     Frame::none()
                         .fill(p.bg_card)
@@ -313,7 +319,7 @@ impl NextVCApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 5.0;
+                                ui.spacing_mut().item_spacing.y = 4.0;
                                 ui.horizontal(|ui| {
                                     let (dot_r, _) =
                                         ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
@@ -336,14 +342,41 @@ impl NextVCApp {
                                 });
                                 ui.label(
                                     RichText::new(&snapshot.metrics.virtual_mic_name)
-                                        .size(10.5)
+                                        .size(10.0)
                                         .color(p.text_muted),
                                 );
+                                ui.separator();
+                                ui.label(
+                                    RichText::new("INPUT MIC")
+                                        .size(9.0)
+                                        .strong()
+                                        .color(p.text_muted),
+                                );
+                                ui.label(
+                                    RichText::new(&active_mic)
+                                        .size(10.5)
+                                        .color(p.text_secondary),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(if snapshot.config.audio.monitor_enabled {
+                                            "Monitor: ON"
+                                        } else {
+                                            "Monitor: OFF"
+                                        })
+                                        .size(10.0)
+                                        .color(if snapshot.config.audio.monitor_enabled {
+                                            p.accent
+                                        } else {
+                                            p.text_muted
+                                        }),
+                                    );
+                                });
                                 ui.separator();
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(&snapshot.metrics.active_backend)
-                                            .size(10.5)
+                                            .size(10.0)
                                             .monospace()
                                             .color(p.accent),
                                     );
@@ -355,7 +388,7 @@ impl NextVCApp {
                                                     "{:.0} MB",
                                                     snapshot.metrics.ram_rss_mb
                                                 ))
-                                                .size(10.5)
+                                                .size(10.0)
                                                 .monospace()
                                                 .color(p.text_muted),
                                             );
@@ -565,6 +598,17 @@ impl eframe::App for NextVCApp {
         if meters_animating && snapshot.config.audio.conversion_enabled {
             self.pulse_phase = (self.pulse_phase + dt * 6.0) % std::f32::consts::TAU;
         }
+        let silent_now = is_input_silent_while_converting(
+            &snapshot.status,
+            snapshot.config.audio.conversion_enabled,
+            snapshot.metrics.input_peak_db,
+            self.meters.input.peak_db,
+        );
+        if silent_now {
+            self.silent_since.get_or_insert(now);
+        } else {
+            self.silent_since = None;
+        }
 
         // 7. Render Left Sidebar
         self.render_sidebar(ctx, &snapshot);
@@ -572,16 +616,17 @@ impl eframe::App for NextVCApp {
         // 8. Render Persistent Bottom Live Studio Bar
         let bar_fill = self.palette.bg_bar;
         let bar_border = self.palette.border_subtle;
+        let mut open_audio_requested = false;
         egui::TopBottomPanel::bottom("nextvc_studio_bar")
             .exact_height(74.0)
             .frame(
                 Frame::none()
                     .fill(bar_fill)
                     .stroke(Stroke::new(1.0_f32, bar_border))
-                    .inner_margin(Margin::symmetric(18.0, 10.0)),
+                    .inner_margin(Margin::symmetric(16.0, 10.0)),
             )
             .show(ctx, |ui| {
-                views::studio_bar::show(
+                let outcome = views::studio_bar::show(
                     ui,
                     &self.palette,
                     &snapshot,
@@ -590,15 +635,25 @@ impl eframe::App for NextVCApp {
                     now,
                     &mut out_cmds,
                 );
+                if outcome.open_audio_settings {
+                    open_audio_requested = true;
+                }
             });
+        if open_audio_requested {
+            self.active_section = NavSection::Audio;
+        }
 
         // 9. Render Main Content Panel
         let canvas_fill = self.palette.bg_canvas;
+        let show_silent_hint = self.active_section != NavSection::Audio
+            && self
+                .silent_since
+                .is_some_and(|since| now.duration_since(since) >= Duration::from_millis(1500));
         egui::CentralPanel::default()
             .frame(
                 Frame::none()
                     .fill(canvas_fill)
-                    .inner_margin(Margin::symmetric(22.0, 18.0)),
+                    .inner_margin(Margin::symmetric(22.0, 16.0)),
             )
             .show(ctx, |ui| {
                 // Global error banner if engine reports an error
@@ -624,7 +679,53 @@ impl eframe::App for NextVCApp {
                                 );
                             });
                         });
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
+                } else if show_silent_hint {
+                    let active_mic = active_input_device_label(&snapshot);
+                    Frame::none()
+                        .fill(self.palette.warning_soft)
+                        .stroke(Stroke::new(1.0_f32, self.palette.warning))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::symmetric(14.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "No mic input detected on \"{active_mic}\" — speak to test or check Input Device."
+                                    ))
+                                    .size(12.0)
+                                    .color(self.palette.text_primary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if widgets::secondary_button(
+                                            ui,
+                                            &self.palette,
+                                            "Open Audio Settings",
+                                        )
+                                        .clicked()
+                                        {
+                                            self.active_section = NavSection::Audio;
+                                        }
+                                        if !snapshot.config.audio.monitor_enabled
+                                            && widgets::secondary_button(
+                                                ui,
+                                                &self.palette,
+                                                "Enable Monitor",
+                                            )
+                                            .clicked()
+                                        {
+                                            let mut cfg = snapshot.config.audio.clone();
+                                            cfg.monitor_enabled = true;
+                                            out_cmds.push(UiCommand::UpdateAudioConfig(cfg));
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(10.0);
                 }
 
                 match self.active_section {

@@ -329,6 +329,14 @@ average_pitch = 62.5
         }
         assert!((st - (-12.0)).abs() < 0.1, "expected ~-12 st, got {st}");
 
+        // Quiet mic speech (-52 dBFS -> energy ~ -1.38) must still lock on cleanly
+        let mut quiet_tracker = AutoPitchTracker::new();
+        let mut qst = 0.0;
+        for _ in 0..10 {
+            qst = quiet_tracker.compute_effective_shift_semitones(96, 0.05, -1.38, 60.0, 0.0, true);
+        }
+        assert!((qst - 15.0).abs() < 0.1, "quiet mic auto-pitch failed: {qst}");
+
         // 1-frame octave glitch suppression + 2-frame real leap acceptance
         tracker.reset();
         let steady = SampledPitch {
