@@ -544,6 +544,9 @@ fn open_capture_stream(
                         }
                         Ok(PeekResult::Data(bytes)) => {
                             let mut overrun = false;
+                            let count = (bytes.len() / 4) as u64;
+                            h_ref.capture_samples.fetch_add(count, Ordering::Relaxed);
+                            h_ref.capture_max_burst.fetch_max(count, Ordering::Relaxed);
                             for chunk in bytes.chunks_exact(4) {
                                 let sample =
                                     f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -653,6 +656,19 @@ fn open_playback_stream(
                     return;
                 }
                 if let Ok(Some(buf)) = st.begin_write(Some(aligned)) {
+                    let frames = (buf.len() / frame_bytes) as u64;
+                    let fill_before = consumer.slots() as u64;
+                    if is_virtual_mic {
+                        h_ref.virtual_mic_samples.fetch_add(frames, Ordering::Relaxed);
+                        h_ref.virtual_mic_max_burst.fetch_max(frames, Ordering::Relaxed);
+                        h_ref.vm_rb_min_fill.fetch_min(fill_before, Ordering::Relaxed);
+                        h_ref.vm_rb_max_fill.fetch_max(fill_before, Ordering::Relaxed);
+                    } else {
+                        h_ref.monitor_samples.fetch_add(frames, Ordering::Relaxed);
+                        h_ref.monitor_max_burst.fetch_max(frames, Ordering::Relaxed);
+                        h_ref.mon_rb_min_fill.fetch_min(fill_before, Ordering::Relaxed);
+                        h_ref.mon_rb_max_fill.fetch_max(fill_before, Ordering::Relaxed);
+                    }
                     let mut had_new_underrun = false;
                     for frame in buf.chunks_exact_mut(frame_bytes) {
                         let (sample, started) = smoother.next_sample(&mut consumer);

@@ -37,8 +37,9 @@ impl VocalAutoLeveler {
     pub const MAX_BOOST_DB: f32 = 10.0;
     /// Maximum gentle cut (-6 dB) to keep hot close-mic speech from saturating features.
     pub const MAX_CUT_DB: f32 = -6.0;
-    /// Minimum block RMS (-60 dBFS) required to treat a block as active speech (always frozen when `!gate_open`).
-    pub const MIN_ACTIVE_RMS_DB: f32 = -60.0;
+    /// Minimum block RMS (-42 dBFS) required to adapt leveler gain (strictly freezes during pauses
+    /// even when Noise Gate is disabled so background room noise is NEVER amplified!).
+    pub const MIN_ACTIVE_RMS_DB: f32 = -42.0;
 
     pub fn new(sample_rate: u32) -> Self {
         let sr = sample_rate.max(8000) as f32;
@@ -86,6 +87,7 @@ impl VocalAutoLeveler {
         let dt = buf.len() as f32 / self.sample_rate;
 
         let mut block_peak = 0.0_f32;
+        let mut active_speech = false;
         if gate_open {
             let mut sum_sq = 0.0_f32;
             for &s in buf.iter() {
@@ -99,8 +101,10 @@ impl VocalAutoLeveler {
             }
             let block_rms = (sum_sq / buf.len() as f32).sqrt();
 
-            // Only update speech RMS & target gain when actual speech energy is present
+            // Only update speech RMS & target gain when actual speech energy (>= -42 dBFS) is present;
+            // strictly freeze during pauses even if Noise Gate is disabled!
             if block_rms >= self.min_active_rms {
+                active_speech = true;
                 let rms_alpha = 1.0 - (-dt / self.rms_alpha_sec).exp();
                 self.speech_rms += rms_alpha * (block_rms - self.speech_rms);
                 let mut desired = (self.target_rms / self.speech_rms.max(1e-5))
@@ -122,9 +126,9 @@ impl VocalAutoLeveler {
             }
         }
 
-        // Smoothly glide current_gain toward target_gain ONLY while gate_open is true;
-        // when gate is closed, keep current_gain strictly frozen so silence/noise never swells!
-        let mut next_gain = if gate_open {
+        // Smoothly glide current_gain toward target_gain ONLY during active speech (>= -42 dBFS);
+        // during pauses/silence (even with Noise Gate off), keep current_gain strictly frozen!
+        let mut next_gain = if active_speech {
             let tau = if self.target_gain < self.current_gain {
                 self.attack_tau_sec
             } else {

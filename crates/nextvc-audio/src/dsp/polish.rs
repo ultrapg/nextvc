@@ -3,12 +3,14 @@ use crate::dsp::{db_to_linear, Biquad};
 /// Studio post-vocoder tonal polish profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VocalPolishProfile {
-    /// Female-friendly natural studio vocal polish:
-    /// - 11.4 kHz Butterworth anti-imaging LPF (removes 24 kHz vocoder top-edge fizz)
-    /// - -1.0 dB @ 145 Hz (Q=1.0) trims masculine chest boom while preserving 200-250 Hz female F0 warmth
+    /// Clean neutral studio polish optimized for `noise_suppression = false`:
+    /// - 10.5 kHz Butterworth gentle LPF (eliminates residual vocoder HF fizz without boosting air)
+    /// - -1.0 dB @ 135 Hz (Q=1.4) trims masculine chest boom while preserving 200-250 Hz female F0 warmth
     /// - -0.8 dB @ 2.8 kHz (Q=1.5) gently tames neural-vocoder upper-mid nasal/telephonic edge
-    /// - +1.2 dB @ 6.8 kHz high-shelf (Q=0.707) restores silky open studio vocal air without sibilance
+    /// - 0 dB HF shelf (zero amplification of vocoder aperiodic fizz!)
     #[default]
+    StudioClean,
+    /// Air-boosted studio polish (+1.2 dB @ 6.8 kHz shelf + 11.4 kHz LPF; useful when RNNoise is enabled).
     StudioSilky,
     /// Pure transparent vocal band: 11.4 kHz anti-imaging LPF only, zero in-band EQ.
     Transparent,
@@ -52,7 +54,9 @@ pub struct PostVocoderPolish {
 }
 
 impl PostVocoderPolish {
-    /// Anti-imaging LPF cutoff (11.4 kHz, right below Beatrice's 12 kHz Nyquist).
+    /// Clean neutral LPF cutoff (10.5 kHz) for `StudioClean` — tames vocoder HF fizz cleanly.
+    pub const CLEAN_LPF_HZ: f64 = 10_500.0;
+    /// Anti-imaging LPF cutoff (11.4 kHz) for `StudioSilky` / `Transparent`.
     pub const ANTI_IMAGING_HZ: f64 = 11_400.0;
     /// Sub-fundamental chest boom trim (-1.0 dB @ 135 Hz, Q=1.4; leaves 200-250 Hz female F0 untouched).
     pub const CHEST_TRIM_HZ: f64 = 135.0;
@@ -62,18 +66,35 @@ impl PostVocoderPolish {
     pub const DE_HONK_HZ: f64 = 2_800.0;
     pub const DE_HONK_GAIN_DB: f64 = -0.8;
     pub const DE_HONK_Q: f64 = 1.5;
-    /// Silky studio vocal air high-shelf (+1.2 dB @ 6.8 kHz, Butterworth Q=0.7071).
+    /// Silky studio vocal air high-shelf (+1.2 dB @ 6.8 kHz, Butterworth Q=0.7071, `StudioSilky` only).
     pub const AIR_SHELF_HZ: f64 = 6_800.0;
     pub const AIR_SHELF_GAIN_DB: f64 = 1.2;
 
     pub fn new(sample_rate: u32) -> Self {
-        Self::with_profile(sample_rate, VocalPolishProfile::StudioSilky)
+        Self::with_profile(sample_rate, VocalPolishProfile::StudioClean)
     }
 
     pub fn with_profile(sample_rate: u32, profile: VocalPolishProfile) -> Self {
         let sr = sample_rate.max(8000) as f32;
-        let (chest_trim, de_honk, silky_air_shelf) = match profile {
+        let (lpf_hz, chest_trim, de_honk, silky_air_shelf) = match profile {
+            VocalPolishProfile::StudioClean => (
+                Self::CLEAN_LPF_HZ,
+                Biquad::peaking_eq(
+                    sample_rate,
+                    Self::CHEST_TRIM_HZ,
+                    Self::CHEST_TRIM_Q,
+                    Self::CHEST_TRIM_GAIN_DB,
+                ),
+                Biquad::peaking_eq(
+                    sample_rate,
+                    Self::DE_HONK_HZ,
+                    Self::DE_HONK_Q,
+                    Self::DE_HONK_GAIN_DB,
+                ),
+                Biquad::identity(), // Zero HF fizz boost!
+            ),
             VocalPolishProfile::StudioSilky => (
+                Self::ANTI_IMAGING_HZ,
                 Biquad::peaking_eq(
                     sample_rate,
                     Self::CHEST_TRIM_HZ,
@@ -94,6 +115,7 @@ impl PostVocoderPolish {
                 ),
             ),
             VocalPolishProfile::Transparent => (
+                Self::ANTI_IMAGING_HZ,
                 Biquad::identity(),
                 Biquad::identity(),
                 Biquad::identity(),
@@ -113,7 +135,7 @@ impl PostVocoderPolish {
             hiss_threshold_lin: db_to_linear(-50.0),
             pause_floor_gain: db_to_linear(-12.0),
             deep_silence_floor_gain: db_to_linear(-20.0),
-            anti_imaging_lpf: Biquad::butterworth_lowpass(sample_rate, Self::ANTI_IMAGING_HZ),
+            anti_imaging_lpf: Biquad::butterworth_lowpass(sample_rate, lpf_hz),
             chest_trim,
             de_honk,
             silky_air_shelf,

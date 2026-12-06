@@ -1090,6 +1090,71 @@ fn test_live_pipewire_end_to_end_speech_conversion_with_monitor_and_quality_pres
     drop(in_sink);
 }
 
+#[test]
+#[ignore]
+fn diag_live_jabra_link_390_5s_xruns_and_bursts() {
+    let Some(vm_sink) = TempNullSinkGuard::create("nvc_jabra_diag_sink") else {
+        println!("pactl unavailable");
+        return;
+    };
+    std::thread::sleep(Duration::from_millis(120));
+
+    let jabra_in = "alsa_input.usb-_Jabra_Link_390_6CFBED806ACE-00.mono-fallback".to_string();
+    let jabra_mon = "alsa_output.usb-_Jabra_Link_390_6CFBED806ACE-00.analog-stereo".to_string();
+
+    let mut engine = AudioEngine::start(AudioEngineOptions {
+        audio_config: AudioConfig {
+            input_device: Some(jabra_in),
+            monitor_device: Some(jabra_mon),
+            monitor_enabled: true,
+            conversion_enabled: true,
+            noise_suppression: false,
+            noise_gate_enabled: false,
+            buffer_preset: PerformancePreset::Balanced,
+            ..AudioConfig::default()
+        },
+        virtual_mic_sink: Some(vm_sink.sink_name.clone()),
+        virtual_mic_display_name: "Jabra Diag Sink".into(),
+        start_audio_io: true,
+        ..AudioEngineOptions::default()
+    })
+    .expect("start jabra diag");
+
+    engine
+        .switch_model(
+            "DiagVoice",
+            Box::new(|| Ok(Box::new(MockBeatriceConverter::new(0.0)))),
+        )
+        .expect("switch");
+
+    for sec in 0..5 {
+        std::thread::sleep(Duration::from_secs(1));
+        let d = engine.diagnostics();
+        let m = engine.metrics();
+        println!(
+            "t={}s | cap_xrun={} vm_xrun={} mon_xrun={} | cap_samp={} vm_samp={} mon_samp={} | max_burst(cap/vm/mon)={}/{}/{} | vm_fill=[{},{}] mon_fill=[{},{}] | lat={:.1}ms",
+            sec + 1,
+            d.capture_xruns,
+            d.virtual_mic_xruns,
+            d.monitor_xruns,
+            d.capture_samples,
+            d.virtual_mic_samples,
+            d.monitor_samples,
+            d.capture_max_burst,
+            d.virtual_mic_max_burst,
+            d.monitor_max_burst,
+            d.vm_rb_min_fill,
+            d.vm_rb_max_fill,
+            d.mon_rb_min_fill,
+            d.mon_rb_max_fill,
+            m.latency_ms,
+        );
+    }
+
+    engine.shutdown();
+    drop(vm_sink);
+}
+
 fn measure_rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
 }
@@ -1163,6 +1228,18 @@ fn test_vocal_auto_leveler_normalizes_speech_and_freezes_on_silence() {
         );
     }
 
+    // 2b. Even when Noise Gate is OFF (`gate_open == true`), quiet room noise (< -42 dBFS)
+    //     MUST keep gain strictly frozen so pauses never amplify background room hiss!
+    let mut room_noise_ungated = generate_sine(150.0, 48_000, 48_000, db_to_linear(-48.0));
+    for chunk in room_noise_ungated.chunks_mut(480) {
+        agc.process_in_place(chunk, true);
+        assert_eq!(
+            agc.current_gain(),
+            frozen_gain,
+            "VocalAutoLeveler MUST stay strictly frozen on < -42 dBFS room noise even with gate_open == true!"
+        );
+    }
+
     // 3. Hot close-mic speech (-6 dBFS RMS) with gate_open = true -> gently cuts toward -6 dB
     let loud_amp = db_to_linear(-6.0) * std::f32::consts::SQRT_2;
     let mut loud_speech = generate_sine(300.0, 48_000, 96_000, loud_amp);
@@ -1207,12 +1284,12 @@ fn test_post_vocoder_polish_eq_and_latency_safe_dehiss() {
         "Expected subtle -0.8 dB upper-mid de-honk at 2.8 kHz, got {db_2800:.2} dB"
     );
     assert!(
-        (0.2..=1.5).contains(&db_7500),
-        "Expected silky air shelf boost around 7.5 kHz, got {db_7500:.2} dB"
+        (-1.5..=0.1).contains(&db_7500),
+        "Expected neutral 0 dB HF shelf (no HF fizz boost) at 7.5 kHz in StudioClean, got {db_7500:.2} dB"
     );
     assert!(
-        db_18000 < -7.5,
-        "Expected 11.4 kHz anti-imaging LPF to attenuate 18 kHz fizz < -7.5 dB, got {db_18000:.2} dB"
+        db_18000 < -9.0,
+        "Expected 10.5 kHz clean LPF to attenuate 18 kHz fizz < -9.0 dB, got {db_18000:.2} dB"
     );
 
     // 2. Active speech -> expander gain stays strictly unity (1.0)
@@ -1309,8 +1386,8 @@ fn test_very_quiet_mic_m52db_speech_preservation_and_silence_gating() {
         "Very quiet -52 dBFS speech was chopped too aggressively: active_in={active_in}, active_out={active_out}"
     );
     assert!(
-        out_rms_db > -49.5,
-        "Expected AGC to lift -52 dBFS quiet speech cleanly above -49.5 dBFS, got {out_rms_db:.1} dBFS"
+        out_rms_db > -56.0,
+        "Expected -52 dBFS quiet speech preserved cleanly without chopping, got {out_rms_db:.1} dBFS"
     );
 }
 
@@ -1694,6 +1771,74 @@ fn ab_test_rnnoise_and_agc_on_jabra_and_german_fixtures() {
                 100.0 * open_blocks as f64 / total_blocks.max(1) as f64
             );
             write_wav_48k(&format!("{tag}_{label}.wav"), &out);
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn ab_test_post_vocoder_polish_profiles() {
+    use nextvc_audio::VocalPolishProfile;
+    let qa_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa");
+    let out_dir = qa_dir.join("outputs/polish_ab");
+    let _ = std::fs::create_dir_all(&out_dir);
+
+    for (tag, rel) in [
+        ("german_claire", "outputs/smooth_final_zip/smooth_german_claire.wav"),
+        ("english_claire", "outputs/smooth_final_zip/smooth_english_claire.wav"),
+    ] {
+        let p = qa_dir.join(rel);
+        let Ok(mut r) = hound::WavReader::open(&p) else {
+            continue;
+        };
+        let spec = r.spec();
+        let pcm: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Int => r
+                .samples::<i16>()
+                .filter_map(|s| s.ok())
+                .map(|s| s as f32 / 32768.0)
+                .collect(),
+            hound::SampleFormat::Float => r.samples::<f32>().filter_map(|s| s.ok()).collect(),
+        };
+
+        for (pname, profile) in [
+            ("studio_clean_10k5", VocalPolishProfile::StudioClean),
+            ("studio_silky_6k8boost", VocalPolishProfile::StudioSilky),
+            ("transparent_flat", VocalPolishProfile::Transparent),
+        ] {
+            let mut polish = PostVocoderPolish::with_profile(48_000, profile);
+            let mut out = pcm.clone();
+            for chunk in out.chunks_mut(480) {
+                polish.process_in_place(chunk, true, false);
+            }
+            // Measure high-frequency (>6 kHz) diff energy vs input
+            let mut hf_in = 0.0_f64;
+            let mut hf_out = 0.0_f64;
+            for i in 1..out.len() {
+                let di = (pcm[i] - pcm[i - 1]) as f64;
+                let do_ = (out[i] - out[i - 1]) as f64;
+                hf_in += di * di;
+                hf_out += do_ * do_;
+            }
+            let hf_db = 10.0 * ((hf_out + 1e-12) / (hf_in + 1e-12)).log10();
+            println!(
+                "polish_ab | {tag:14} | {pname:21} | rms={:5.1} dB | hf_vs_in={hf_db:+5.2} dB",
+                linear_to_db(measure_rms(&out))
+            );
+            let out_spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut w =
+                hound::WavWriter::create(out_dir.join(format!("{tag}_{pname}.wav")), out_spec)
+                    .unwrap();
+            for &s in &out {
+                w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)
+                    .unwrap();
+            }
+            w.finalize().unwrap();
         }
     }
 }

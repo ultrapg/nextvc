@@ -230,3 +230,17 @@ Verified directly on the final unpacked release archive `/home/marvin/Dokumente/
 | `live_16k_smooth_german_claire.wav` (**Live PipeWire 16 kHz Mono Jabra Spec -> `NextVCVirtualMic`**) | `212.6 / 268.5 Hz` | **`4.93 dB`** | **`-93.7 dBFS`** | `0` (`ratio 0.93`) | `0 / 0` | **PASS** — Buttery smooth, zero choppiness, zero holes, zero clicks live on 16 kHz PipeWire |
 
 - **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.
+
+---
+
+## 15. Glass-Clean Vocoder, Jabra Watermark Servo & `noise_suppression = false` Default Verification
+
+Verified directly on the final unpacked release archive `/home/marvin/Dokumente/nextvc/dist/nextvc-v0.2.0-linux-x86_64.zip` (`25 MB`, `sha256sum -c SHA256SUMS.txt` `OK` for all 5 files) after `ap082_f60` voiced-only fizz reduction (CPU + GPU `130.78 dB` IR / `125.08 dB` AP parity), `StudioClean` (`10.5 kHz` LPF, `0 dB` HF shelf), `-42 dBFS` AGC pause-freeze, live Jabra Link 390 clock-drift watermark servo (`0` steady live xruns), and `noise_suppression: false` / `noise_gate_enabled: false` defaults:
+
+| Full-Stack Case (Unpacked ZIP Binary, `RNNoise OFF`, `Gate OFF`, `VQ = 0%`) | Median F0 / p90 F0 | HNR | Silence Floor | Boundary Clicks / Ratio | Clipped / NaN | Multimodal Listening Verdict |
+|-----------------------------------------------------------------------------|--------------------|-----|---------------|-------------------------|---------------|------------------------------|
+| `clean_jabra_german_claire.wav` (`16 kHz` Jabra German -> `Claire #58`) | `212.7 / 264.1 Hz` | **`4.85 dB`** | `-81.9 dBFS` | `0` (`ratio 1.02`) | `0 / 0` | **PASS** — Glass-clean, fizz-free vowels + crisp German consonants |
+| `clean_english_claire.wav` (English -> `Claire #58`) | `201.1 / 239.1 Hz` | **`2.49 dB`** | **`-89.7 dBFS`** | `0` (`ratio 0.93`) | `0 / 0` | **PASS** — Clean, smooth, natural conversational English female (`0.000` octave jumps) |
+| `live_16k_clean_german_claire.wav` (**Live PipeWire 16 kHz Mono Jabra Spec -> `NextVCVirtualMic`**) | `216.9 / 269.2 Hz` | **`4.84 dB`** | **`-91.6 dBFS`** | `0` (`ratio 1.11`) | `0 / 0` | **PASS** — Glass-clean, buttery smooth, `octave_jump_rate = 0.0065`, zero choppiness live |
+
+- **Live PipeWire Teardown**: `0` leftover NextVC sources or sinks after `SIGTERM`.

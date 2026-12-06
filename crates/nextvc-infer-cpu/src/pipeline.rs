@@ -25,6 +25,10 @@ use crate::pool::{set_current_thread_affinity, WorkerPool};
 /// Default kNN-VC top-k neighbor count (`6` balances crisp female timbre & smooth vowel transitions).
 pub const DEFAULT_VQ_TOPK: usize = 6;
 
+/// Default voiced-only aperiodic fizz attenuation scale (`0.82x` on strongly voiced vowels,
+/// smoothly ramping to `1.0x` on consonants `unvoiced_proba >= 0.45` so `/s/`, `/f/`, `/t/` stay crisp).
+pub const DEFAULT_VOICED_AP_SCALE: f32 = 0.82;
+
 /// Bounded KV cache depth per interleaved phase in `PhoneExtractor` self-attention
 /// (`128 * 40 ms = 5.12 s` of streaming context per phase).
 pub const PHONE_SELF_ATTN_KV_LEN: usize = 128;
@@ -986,6 +990,7 @@ pub struct CpuConverter {
     frame_idx: usize,
     vq_topk: usize,
     auto_formant_enabled: bool,
+    voiced_ap_scale: f32,
     silence_opt_enabled: bool,
     silent_hops: usize,
     in_deep_sleep: bool,
@@ -1053,6 +1058,7 @@ impl CpuConverter {
             frame_idx: 0,
             vq_topk: DEFAULT_VQ_TOPK,
             auto_formant_enabled: true,
+            voiced_ap_scale: DEFAULT_VOICED_AP_SCALE,
             silence_opt_enabled: true,
             silent_hops: 0,
             in_deep_sleep: false,
@@ -1087,6 +1093,17 @@ impl CpuConverter {
     /// `auto_pitch` shifts (enabled by default).
     pub fn set_auto_formant(&mut self, enabled: bool) {
         self.auto_formant_enabled = enabled;
+    }
+
+    /// Configures voiced-only aperiodic fizz scaling (`0.5..=1.0`, default `0.82`; `1.0` disables).
+    /// Unvoiced consonants (`unvoiced_proba >= 0.45`) always keep `1.0x` full crispness.
+    pub fn set_voiced_ap_scale(&mut self, scale: f32) {
+        self.voiced_ap_scale = scale.clamp(0.5, 1.0);
+    }
+
+    /// Configures sustained-vowel F0 micro-jitter smoothing (`alpha`, `max_bins`).
+    pub fn set_f0_smoothing(&mut self, alpha: f32, max_bins: f32) {
+        self.auto_pitch.set_f0_smoothing(alpha, max_bins);
     }
 
     /// Enables or disables smart silence deep-sleep optimization (enabled by default).
@@ -1450,9 +1467,16 @@ impl StreamingVoiceConverter for CpuConverter {
         );
 
         // Suppress residual vocoder aperiodic hiss only on the final fade-out hop into deep sleep,
-        // keeping natural breath and consonant tails untouched across normal conversational pauses.
+        // and gently reduce breathy aperiodic fizz on strongly voiced vowels (`unvoiced_proba < 0.45`)
+        // while preserving 100% crispness on unvoiced consonants (`/s/`, `/f/`, `/t/`).
         if gated_fade_out_hop && self.silence_opt_enabled {
             self.ap_out.fill(0.0);
+        } else if self.voiced_ap_scale < 0.999 && sampled.unvoiced_proba < 0.45 {
+            let t = ((sampled.unvoiced_proba - 0.15) / 0.30).clamp(0.0, 1.0);
+            let scale = self.voiced_ap_scale + t * (1.0 - self.voiced_ap_scale);
+            for v in &mut self.ap_out {
+                *v *= scale;
+            }
         }
 
         // --- 24 kHz Pitch-Synchronous IR OLA + Noise OLA + 768-pt FFT Post-Filter ---

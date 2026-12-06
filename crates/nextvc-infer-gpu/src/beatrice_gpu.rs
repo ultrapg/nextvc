@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use nextvc_core::{ConversionParams, NextVCError, Result, StreamingVoiceConverter};
 use nextvc_infer_cpu::{
-    BeatriceModel, BeatriceSynthesizer, PitchFeatureExtractor, SimdMode, SILENCE_HANGOVER_HOPS,
-    WAKE_FADE_SAMPLES,
+    BeatriceModel, BeatriceSynthesizer, PitchFeatureExtractor, SimdMode, DEFAULT_VOICED_AP_SCALE,
+    SILENCE_HANGOVER_HOPS, WAKE_FADE_SAMPLES,
 };
 use wgpu::util::DeviceExt;
 
@@ -40,7 +40,7 @@ const OUT_IR_OFF: u32 = 5120;
 const OUT_AP_OFF: u32 = 5632;
 const OUT_PF_OFF: u32 = 5872;
 const OUT_F0_OFF: u32 = 6384;
-const OUT_READBACK_FLOATS: usize = 512 + 240 + 512 + 1;
+const OUT_READBACK_FLOATS: usize = 512 + 240 + 512 + 2; // + f0_hz + unvoiced_proba
 
 /// Matches `nextvc-infer-cpu` warm conversational hangover (`150` hops = `1.5 s`) and
 /// silky cosine wake fade (`128` samples = `5.33 ms` @ 24 kHz).
@@ -1027,8 +1027,9 @@ pub struct GpuBeatriceConverter {
     simd_mode: SimdMode,
     frame_index: u32,
 
-    // Smart silence sleep state (matching nextvc-infer-cpu)
+    // Smart silence sleep & voiced cleanliness state (matching nextvc-infer-cpu)
     silence_opt_enabled: bool,
+    voiced_ap_scale: f32,
     silent_hops: usize,
     in_deep_sleep: bool,
     wake_fade_pending: bool,
@@ -1222,6 +1223,7 @@ impl GpuBeatriceConverter {
             simd_mode: SimdMode::detect(false),
             frame_index: 0,
             silence_opt_enabled: true,
+            voiced_ap_scale: DEFAULT_VOICED_AP_SCALE,
             silent_hops: 0,
             in_deep_sleep: false,
             wake_fade_pending: false,
@@ -1260,6 +1262,12 @@ impl GpuBeatriceConverter {
             self.in_deep_sleep = false;
             self.wake_fade_pending = false;
         }
+    }
+
+    /// Sets voiced-only aperiodic noise scaling (`0.5..=1.0`, default [`DEFAULT_VOICED_AP_SCALE`])
+    /// matching [`nextvc_infer_cpu::CpuConverter::set_voiced_ap_scale`].
+    pub fn set_voiced_ap_scale(&mut self, scale: f32) {
+        self.voiced_ap_scale = scale.clamp(0.5, 1.0);
     }
 
     /// Returns true if currently in zero-GPU-submit silence sleep mode.
@@ -1477,15 +1485,24 @@ impl GpuBeatriceConverter {
             }
         }
 
-        let f0_hz = {
+        let (f0_hz, unvoiced_proba) = {
             let view = slice.get_mapped_range();
             let data: &[f32] = bytemuck::cast_slice(&view);
             ir_out.copy_from_slice(&data[0..512]);
             ap_out.copy_from_slice(&data[512..752]);
             pf_out.copy_from_slice(&data[752..1264]);
-            data[1264]
+            (data[1264], data[1265])
         };
         self.readback_buf.unmap();
+
+        // Mirror `CpuConverter` smooth voiced-only aperiodic fizz reduction (`unvoiced_proba < 0.45`)
+        if self.voiced_ap_scale < 0.999 && unvoiced_proba < 0.45 {
+            let t = ((unvoiced_proba - 0.15) / 0.30).clamp(0.0, 1.0);
+            let scale = self.voiced_ap_scale + t * (1.0 - self.voiced_ap_scale);
+            for v in ap_out.iter_mut() {
+                *v *= scale;
+            }
+        }
 
         if self.ctx.is_device_lost() {
             return Err(NextVCError::Inference(

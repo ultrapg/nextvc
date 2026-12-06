@@ -11,7 +11,7 @@ pub mod pool;
 
 pub use dsp::{
     decode_raw_pitch, sample_pitch, shift_sampled_pitch, AutoPitchTracker, BeatriceSynthesizer,
-    PitchFeatureExtractor, SampledPitch,
+    PitchFeatureExtractor, SampledPitch, DEFAULT_F0_SMOOTH_ALPHA, DEFAULT_F0_SMOOTH_MAX_BINS,
 };
 pub use f16::{f16_lut, f16_slice_to_f32, f16_slice_to_f32_vec, f16_to_f32, f32_to_f16};
 pub use kernels::SimdMode;
@@ -27,8 +27,8 @@ pub use model::{
     SPEAKER_EMBEDDINGS_PER_SPEAKER_BYTES, VQ_CODEBOOK_SIZE, WAVEFORM_GENERATOR_BYTES,
 };
 pub use pipeline::{
-    CpuConverter, DEFAULT_VQ_TOPK, PHONE_SELF_ATTN_KV_LEN, SILENCE_HANGOVER_HOPS,
-    WAKE_FADE_SAMPLES,
+    CpuConverter, DEFAULT_VOICED_AP_SCALE, DEFAULT_VQ_TOPK, PHONE_SELF_ATTN_KV_LEN,
+    SILENCE_HANGOVER_HOPS, WAKE_FADE_SAMPLES,
 };
 pub use pool::set_current_thread_affinity;
 

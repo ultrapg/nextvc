@@ -11,7 +11,9 @@ use nextvc_core::{
 
 use crate::backend::cpal_backend::CpalAudioStreams;
 use crate::backend::pulse::PulseAudioStreams;
-use crate::backend::{list_audio_devices, AudioBackendType, AudioDeviceInfo, StreamHealthFlags};
+use crate::backend::{
+    list_audio_devices, AudioBackendType, AudioDeviceInfo, StreamDiagnostics, StreamHealthFlags,
+};
 use crate::dsp::{AtomicLevelMeter, MixMode, ModelSwitchPhase};
 use crate::pipeline::{
     preset_buffer_targets_ms, AudioPipeline, INTERNAL_BLOCK_SAMPLES, INTERNAL_SAMPLE_RATE,
@@ -301,6 +303,11 @@ impl AudioEngine {
         self.telemetry.snapshot_metrics()
     }
 
+    /// Returns detailed lock-free stream diagnostics (per-stream xruns, burst sizes, ring-buffer watermarks).
+    pub fn diagnostics(&self) -> StreamDiagnostics {
+        self.telemetry.health.snapshot()
+    }
+
     /// Returns the current high-level `EngineStatus`.
     pub fn status(&self) -> EngineStatus {
         self.telemetry
@@ -491,6 +498,12 @@ fn run_processing_thread(
     loader_res_rx: Receiver<LoaderResult>,
     telemetry: Arc<SharedTelemetry>,
 ) {
+    // Best-effort elevated scheduling priority so GUI/browser load never causes audio choppiness.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, -10);
+    }
+
     let mut pipeline = match AudioPipeline::new(
         INTERNAL_SAMPLE_RATE,
         INTERNAL_SAMPLE_RATE,
@@ -514,6 +527,7 @@ fn run_processing_thread(
     // Pre-allocated hot-path I/O scratch buffers (zero heap allocations in the loop!)
     let mut cap_buf = Vec::with_capacity(INTERNAL_BLOCK_SAMPLES * 4);
     let mut out_buf = Vec::with_capacity(INTERNAL_BLOCK_SAMPLES * 4);
+    let mut drift_scratch = Vec::with_capacity(INTERNAL_BLOCK_SAMPLES * 4 + 16);
     let mut current_in_sr = INTERNAL_SAMPLE_RATE;
     let mut current_out_sr = INTERNAL_SAMPLE_RATE;
     let mut io_buffer_latency_ms = 30.0_f32;
@@ -593,12 +607,22 @@ fn run_processing_thread(
                         pipeline.crossfade_mut().begin_model_switch();
                     }
                 }
-                ProcCommand::SwapStreams(new_ep) => {
+                ProcCommand::SwapStreams(mut new_ep) => {
                     io_buffer_latency_ms = new_ep.io_buffer_latency_ms;
                     let sr_changed = new_ep.input_sample_rate != current_in_sr
                         || new_ep.output_sample_rate != current_out_sr;
                     current_in_sr = new_ep.input_sample_rate;
                     current_out_sr = new_ep.output_sample_rate;
+                    // Discard stale startup capture backlog (> 20 ms) accumulated while
+                    // sequential PulseAudio streams finished connecting so we never dump
+                    // a 100 ms burst into virtual_mic / monitor ring buffers.
+                    let max_initial_cap = ((current_in_sr as usize) * 20) / 1000;
+                    let cap_avail = new_ep.capture_cons.slots();
+                    if cap_avail > max_initial_cap {
+                        if let Ok(stale) = new_ep.capture_cons.read_chunk(cap_avail - max_initial_cap) {
+                            stale.commit_all();
+                        }
+                    }
                     if sr_changed {
                         let old_conv = pipeline.take_converter();
                         let cfg = pipeline.audio_config().clone();
@@ -743,13 +767,23 @@ fn run_processing_thread(
                                 .hop_budget_ms_bits
                                 .store(m.hop_budget_ms.to_bits(), Ordering::Relaxed);
 
-                            // Push to Virtual Microphone output ring buffer (with drift guard)
-                            push_with_drift_guard(&mut ep.virtual_mic_prod, &out_buf, current_out_sr);
+                            // Push to Virtual Microphone output ring buffer with smooth clock-drift servoing
+                            push_with_watermark_servo(
+                                &mut ep.virtual_mic_prod,
+                                &out_buf,
+                                &mut drift_scratch,
+                                current_out_sr,
+                            );
 
-                            // Push to optional Monitoring ring buffer
+                            // Push to optional Monitoring ring buffer with independent clock-drift servoing
                             if monitor_enabled {
                                 if let Some(mon_prod) = &mut ep.monitor_prod {
-                                    push_with_drift_guard(mon_prod, &out_buf, current_out_sr);
+                                    push_with_watermark_servo(
+                                        mon_prod,
+                                        &out_buf,
+                                        &mut drift_scratch,
+                                        current_out_sr,
+                                    );
                                 }
                             }
                         }
@@ -794,23 +828,71 @@ fn prefill_silence(prod: &mut rtrb::Producer<f32>, count: usize) {
     }
 }
 
-/// Pushes `samples` into a playback `rtrb::Producer<f32>`, gracefully trimming excess
-/// if the ring buffer ever approaches capacity (prevents slow clock-drift latency creep).
+/// Smoothly maintains a healthy playback ring-buffer watermark (`18–80 ms`) using
+/// inaudible ±1-sample linear-interpolated rate adjustment (`~0.2%`) when approaching
+/// underrun or excessive clock-drift buildup.
+///
+/// Prevents both USB clock-drift micro-underruns and abrupt sample-drop clicks.
+/// Zero heap allocations (reuses `scratch`).
 #[inline]
-fn push_with_drift_guard(prod: &mut rtrb::Producer<f32>, samples: &[f32], sample_rate: u32) {
+fn push_with_watermark_servo(
+    prod: &mut rtrb::Producer<f32>,
+    samples: &[f32],
+    scratch: &mut Vec<f32>,
+    sample_rate: u32,
+) {
+    let n = samples.len();
+    if n == 0 {
+        return;
+    }
+
+    let sr = sample_rate.max(8000) as usize;
+    let low_watermark = (sr * 18) / 1000;  // 18 ms -> gently pad +1 sample before underrun
+    let high_watermark = (sr * 80) / 1000; // 80 ms -> gently trim -1 sample to bound latency
+
+    let cap = prod.buffer().capacity();
     let free = prod.slots();
-    if free >= samples.len() {
-        if let Ok(chunk) = prod.write_chunk_uninit(samples.len()) {
-            chunk.fill_from_iter(samples.iter().copied());
+    let fill = cap.saturating_sub(free);
+
+    let slice: &[f32] = if fill < low_watermark && n >= 64 && free > n {
+        // Gentle +1 sample linear-interpolated stretch (~0.2% tempo pad, zero click!)
+        let target_n = n + 1;
+        scratch.clear();
+        let step = (n - 1) as f32 / (target_n - 1) as f32;
+        for i in 0..target_n {
+            let pos = i as f32 * step;
+            let idx = (pos as usize).min(n - 2);
+            let frac = pos - idx as f32;
+            scratch.push(samples[idx] * (1.0 - frac) + samples[idx + 1] * frac);
+        }
+        scratch.as_slice()
+    } else if fill > high_watermark && n >= 64 {
+        // Gentle -1 sample linear-interpolated trim (~0.2% tempo trim, zero click!)
+        let target_n = n - 1;
+        scratch.clear();
+        let step = (n - 1) as f32 / (target_n - 1) as f32;
+        for i in 0..target_n {
+            let pos = i as f32 * step;
+            let idx = (pos as usize).min(n - 2);
+            let frac = pos - idx as f32;
+            scratch.push(samples[idx] * (1.0 - frac) + samples[idx + 1] * frac);
+        }
+        scratch.as_slice()
+    } else {
+        samples
+    };
+
+    if free >= slice.len() {
+        if let Ok(chunk) = prod.write_chunk_uninit(slice.len()) {
+            chunk.fill_from_iter(slice.iter().copied());
         }
     } else if free > 0 {
-        // Ring buffer nearly full (sink suspended or clock drift): write tail to stay low-latency
-        let skip = samples.len() - free;
+        // Extreme fallback if sink is suspended: write tail to prevent stall
+        let skip = slice.len() - free;
         if let Ok(chunk) = prod.write_chunk_uninit(free) {
-            chunk.fill_from_iter(samples[skip..].iter().copied());
+            chunk.fill_from_iter(slice[skip..].iter().copied());
         }
     }
-    let _ = sample_rate;
 }
 
 /// Background thread managing OS audio streams and automatic device disconnect recovery.

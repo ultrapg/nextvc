@@ -136,6 +136,13 @@ pub fn sample_pitch(logits: &[f32; PITCH_BINS], pitch_shift_semitones: f32) -> S
 /// indicates pitch-halving/doubling ambiguity (accepting real leaps sustained for 2+ frames).
 ///
 /// Shared by both `nextvc-infer-cpu` and `nextvc-infer-gpu`.
+/// Default voiced F0 micro-jitter smoothing weight (`0.60` current + `0.40` previous)
+/// for sustained-vowel micro-jitter (`|diff| <= 3.5` bins = `0.44 st`).
+pub const DEFAULT_F0_SMOOTH_ALPHA: f32 = 0.60;
+/// Maximum bin delta (`3.5` bins = `0.44 st`) treated as sustained-vowel micro-jitter
+/// (larger pitch glides pass through untouched with zero lag).
+pub const DEFAULT_F0_SMOOTH_MAX_BINS: f32 = 3.5;
+
 #[derive(Debug, Clone)]
 pub struct AutoPitchTracker {
     src_pitch_bins_ema: f32,
@@ -147,6 +154,8 @@ pub struct AutoPitchTracker {
     prev_voiced_cont_bins: Option<f32>,
     pending_jump_frames: u8,
     last_auto_shift_semitones: f32,
+    f0_smooth_alpha: f32,
+    f0_smooth_max_bins: f32,
 }
 
 impl AutoPitchTracker {
@@ -161,7 +170,15 @@ impl AutoPitchTracker {
             prev_voiced_cont_bins: None,
             pending_jump_frames: 0,
             last_auto_shift_semitones: 0.0,
+            f0_smooth_alpha: DEFAULT_F0_SMOOTH_ALPHA,
+            f0_smooth_max_bins: DEFAULT_F0_SMOOTH_MAX_BINS,
         }
+    }
+
+    /// Configures sustained-vowel micro-jitter smoothing (`alpha` in `0.2..=1.0`, `max_bins` >= 0.0).
+    pub fn set_f0_smoothing(&mut self, alpha: f32, max_bins: f32) {
+        self.f0_smooth_alpha = alpha.clamp(0.2, 1.0);
+        self.f0_smooth_max_bins = max_bins.max(0.0);
     }
 
     pub fn reset(&mut self) {
@@ -248,8 +265,8 @@ impl AutoPitchTracker {
         }
 
         let smoothed_cont = if let Some(prev_cont) = self.prev_voiced_cont_bins {
-            if (raw_cont_bins - prev_cont).abs() <= 3.0 {
-                0.72 * raw_cont_bins + 0.28 * prev_cont
+            if (raw_cont_bins - prev_cont).abs() <= self.f0_smooth_max_bins {
+                self.f0_smooth_alpha * raw_cont_bins + (1.0 - self.f0_smooth_alpha) * prev_cont
             } else {
                 raw_cont_bins
             }

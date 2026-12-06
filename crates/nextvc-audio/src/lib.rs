@@ -22,7 +22,8 @@ pub mod qa_offline;
 
 pub use backend::{
     list_audio_devices, resolve_physical_input_device, resolve_physical_output_device,
-    AudioBackendType, AudioDeviceInfo, AudioDeviceKind, StreamHealthFlags, UnderrunSmoother,
+    AudioBackendType, AudioDeviceInfo, AudioDeviceKind, StreamDiagnostics, StreamHealthFlags,
+    UnderrunSmoother,
 };
 pub use dsp::{
     db_to_linear, linear_to_db, sanitize_sample, AtomicLevelMeter, Biquad, CrossfadeController,

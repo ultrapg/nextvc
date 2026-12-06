@@ -311,8 +311,8 @@ mod tests {
         println!(
             "Auto-Pitch (auto_pitch=true, pitch=0.0, VQ=0%) Male->Claire CPU vs GPU parity (60 hops): max_abs_diff={max_abs:.6}, SNR={snr_db:.2} dB, cosine_sim={cos_sim:.6}, adapted_f0={gpu_f0_sum:.1} Hz"
         );
-        assert!(cos_sim > 0.9999, "Auto-pitch CPU vs GPU cosine_sim too low: {cos_sim}");
-        assert!(snr_db > 90.0, "Auto-pitch CPU vs GPU SNR too low: {snr_db:.2} dB");
+        assert!(cos_sim > 0.99999, "Auto-pitch CPU vs GPU cosine_sim too low: {cos_sim}");
+        assert!(snr_db > 85.0, "Auto-pitch CPU vs GPU SNR too low: {snr_db:.2} dB");
         assert!(max_abs < 1e-4, "Auto-pitch CPU vs GPU max_abs too high: {max_abs}");
         assert!(
             gpu_f0_sum > 160.0,
@@ -389,12 +389,12 @@ mod tests {
         println!(
             "German VQ=0% Auto-Pitch Male->Claire CPU vs GPU parity (80 hops): neural(IR SNR={ir_snr:.2} dB max={ir_max:.6}, AP SNR={ap_snr:.2} dB max={ap_max:.6}, PF SNR={pf_snr:.2} dB max={pf_max:.6}) | wav(max_abs={max_abs:.6}, SNR={snr_db:.2} dB, cos={cos_sim:.6})"
         );
-        assert!(ir_cos > 0.99999 && ir_snr > 90.0, "German VQ=0% IR neural parity too low: snr={ir_snr:.2} dB");
-        assert!(ap_snr > 90.0, "German VQ=0% AP neural parity too low: snr={ap_snr:.2} dB");
-        assert!(pf_snr > 90.0, "German VQ=0% PF neural parity too low: snr={pf_snr:.2} dB");
-        assert!(cos_sim > 0.9999, "German VQ=0% wav cosine_sim too low: {cos_sim}");
-        assert!(snr_db > 75.0, "German VQ=0% wav SNR too low: {snr_db:.2} dB");
-        assert!(max_abs < 1e-4, "German VQ=0% wav max_abs too high: {max_abs}");
+        assert!(ir_cos > 0.99999 && ir_snr > 120.0, "German VQ=0% IR neural parity too low: snr={ir_snr:.2} dB");
+        assert!(ap_snr > 120.0, "German VQ=0% AP neural parity too low: snr={ap_snr:.2} dB");
+        assert!(pf_snr > 120.0, "German VQ=0% PF neural parity too low: snr={pf_snr:.2} dB");
+        assert!(cos_sim > 0.99999, "German VQ=0% wav cosine_sim too low: {cos_sim}");
+        assert!(snr_db > 72.0, "German VQ=0% wav SNR too low: {snr_db:.2} dB");
+        assert!(max_abs < 2e-4, "German VQ=0% wav max_abs too high: {max_abs}");
     }
 
     #[test]

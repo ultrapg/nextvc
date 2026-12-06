@@ -13,6 +13,7 @@ rtrb = "0.3"
 rubato = "0.15"
 nnnoiseless = "0.5"
 crossbeam-channel = "0.5"
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

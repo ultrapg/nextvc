@@ -935,8 +935,8 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
                 }
             }
             if (!held) {
-                if (prev_cont_f >= 0.5 && abs(raw_cont - prev_cont_f) <= 3.0) {
-                    cont_stab = 0.72 * raw_cont + 0.28 * prev_cont_f;
+                if (prev_cont_f >= 0.5 && abs(raw_cont - prev_cont_f) <= 3.5) {
+                    cont_stab = 0.60 * raw_cont + 0.40 * prev_cont_f;
                 }
                 state[og_st + 1u] = 0.0;
                 state[og_st] = f32(q_best_clamped);
@@ -1044,6 +1044,7 @@ fn pitch_postprocess(@builtin(local_invocation_id) lid: vec3<u32>) {
         write_act(p.dst_buf, p.out_offset + 2u, half_proba);
         write_act(p.dst_buf, p.out_offset + 3u, dbl_proba);
         act_a[p.res_offset] = f0_hz;
+        act_a[p.res_offset + 1u] = unvoiced_proba;
     }
 }
 

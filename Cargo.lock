@@ -2234,6 +2234,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "hound",
+ "libc",
  "libpulse-binding",
  "nextvc-core",
  "nnnoiseless",

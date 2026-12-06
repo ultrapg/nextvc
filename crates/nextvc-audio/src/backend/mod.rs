@@ -51,6 +51,34 @@ pub struct StreamHealthFlags {
     pub capture_xruns: AtomicU64,
     pub virtual_mic_xruns: AtomicU64,
     pub monitor_xruns: AtomicU64,
+    pub capture_samples: AtomicU64,
+    pub virtual_mic_samples: AtomicU64,
+    pub monitor_samples: AtomicU64,
+    pub capture_max_burst: AtomicU64,
+    pub virtual_mic_max_burst: AtomicU64,
+    pub monitor_max_burst: AtomicU64,
+    pub vm_rb_min_fill: AtomicU64,
+    pub vm_rb_max_fill: AtomicU64,
+    pub mon_rb_min_fill: AtomicU64,
+    pub mon_rb_max_fill: AtomicU64,
+}
+
+/// Point-in-time diagnostic snapshot of stream xruns, burst sizes, and ring-buffer fill levels.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StreamDiagnostics {
+    pub capture_xruns: u64,
+    pub virtual_mic_xruns: u64,
+    pub monitor_xruns: u64,
+    pub capture_samples: u64,
+    pub virtual_mic_samples: u64,
+    pub monitor_samples: u64,
+    pub capture_max_burst: u64,
+    pub virtual_mic_max_burst: u64,
+    pub monitor_max_burst: u64,
+    pub vm_rb_min_fill: u64,
+    pub vm_rb_max_fill: u64,
+    pub mon_rb_min_fill: u64,
+    pub mon_rb_max_fill: u64,
 }
 
 impl StreamHealthFlags {
@@ -62,6 +90,16 @@ impl StreamHealthFlags {
             capture_xruns: AtomicU64::new(0),
             virtual_mic_xruns: AtomicU64::new(0),
             monitor_xruns: AtomicU64::new(0),
+            capture_samples: AtomicU64::new(0),
+            virtual_mic_samples: AtomicU64::new(0),
+            monitor_samples: AtomicU64::new(0),
+            capture_max_burst: AtomicU64::new(0),
+            virtual_mic_max_burst: AtomicU64::new(0),
+            monitor_max_burst: AtomicU64::new(0),
+            vm_rb_min_fill: AtomicU64::new(u64::MAX),
+            vm_rb_max_fill: AtomicU64::new(0),
+            mon_rb_min_fill: AtomicU64::new(u64::MAX),
+            mon_rb_max_fill: AtomicU64::new(0),
         })
     }
 
@@ -70,6 +108,26 @@ impl StreamHealthFlags {
         self.capture_xruns.load(Ordering::Relaxed)
             + self.virtual_mic_xruns.load(Ordering::Relaxed)
             + self.monitor_xruns.load(Ordering::Relaxed)
+    }
+
+    pub fn snapshot(&self) -> StreamDiagnostics {
+        let vm_min = self.vm_rb_min_fill.load(Ordering::Relaxed);
+        let mon_min = self.mon_rb_min_fill.load(Ordering::Relaxed);
+        StreamDiagnostics {
+            capture_xruns: self.capture_xruns.load(Ordering::Relaxed),
+            virtual_mic_xruns: self.virtual_mic_xruns.load(Ordering::Relaxed),
+            monitor_xruns: self.monitor_xruns.load(Ordering::Relaxed),
+            capture_samples: self.capture_samples.load(Ordering::Relaxed),
+            virtual_mic_samples: self.virtual_mic_samples.load(Ordering::Relaxed),
+            monitor_samples: self.monitor_samples.load(Ordering::Relaxed),
+            capture_max_burst: self.capture_max_burst.load(Ordering::Relaxed),
+            virtual_mic_max_burst: self.virtual_mic_max_burst.load(Ordering::Relaxed),
+            monitor_max_burst: self.monitor_max_burst.load(Ordering::Relaxed),
+            vm_rb_min_fill: if vm_min == u64::MAX { 0 } else { vm_min },
+            vm_rb_max_fill: self.vm_rb_max_fill.load(Ordering::Relaxed),
+            mon_rb_min_fill: if mon_min == u64::MAX { 0 } else { mon_min },
+            mon_rb_max_fill: self.mon_rb_max_fill.load(Ordering::Relaxed),
+        }
     }
 }
 
