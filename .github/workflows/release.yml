@@ -2,8 +2,11 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -42,10 +45,10 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run workspace tests
-        run: cargo test --workspace -- --test-threads=1
+        run: cargo test --release --workspace -- --test-threads=1
 
       - name: Package release ZIP
-        run: ./scripts/package-release.sh
+        run: ./scripts/package-release.sh --skip-tests
 
       - name: Upload GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/v')
